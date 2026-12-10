@@ -47,6 +47,11 @@ class EmbeddingUploadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "flag"):
             split_embedding_table(read_table(frame.to_parquet(index=False), "parquet"), frame.columns)
 
+    def test_numeric_validation_counts_each_invalid_row_once(self):
+        table = read_table(b"id;v1;v2\na;1;2\nb;invalid;\nc;3;4\nd;4;inf\n", "csv", separator=";")
+        with self.assertRaisesRegex(ValueError, "2 valid · 2 invalid.*'v1', 'v2'.*data rows such as 2, 4"):
+            split_embedding_table(table, ["v1", "v2"])
+
     def test_identifier_match_preserves_original_rows_and_both_files_fields(self):
         inline = pd.DataFrame({"code": ["01", "1", "NA"], "batch": ["x", "y", "z"]}, index=[2, 1, 0])
         attached = pd.DataFrame({"source": ["NA", "01", "1"], "Batch": [3, 1, 2]})

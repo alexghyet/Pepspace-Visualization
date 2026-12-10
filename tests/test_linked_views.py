@@ -13,6 +13,9 @@ import pandas as pd
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
+from test_reference_workflow import example_manifest
+from utils.projection_settings import projection_arguments, projection_defaults
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,11 +36,13 @@ class LinkedViewTests(unittest.TestCase):
         self.metadata_path = self.root / "embeddings/veltri_peptidebert_sol_v2/veltri_metadata.csv"
         self.embedding_path.parent.mkdir(parents=True)
         self.write_dataset()
+        (self.embedding_path.parent / "manifest.json").write_text(json.dumps(example_manifest()), encoding="utf8")
         parameter_directory = self.root / "optuna_results"
         parameter_directory.mkdir()
-        for dimensions, neighbors, distance in ((3, 4, .05), (8, 10, .75)):
+        for dimensions, neighbors, distance in ((2, 6, .15), (3, 4, .05), (8, 10, .75)):
             (parameter_directory / f"{dimensions}d_params.json").write_text(json.dumps({
                 "best_params": {"n_neighbors": neighbors, "min_dist": distance, "method": "UMAP"},
+                "embedding_shape": list(self.embeddings.shape),
             }), encoding="utf8")
 
         self.payloads = []
@@ -49,9 +54,11 @@ class LinkedViewTests(unittest.TestCase):
         self.chart_identity = None
         real_chart = st.plotly_chart
 
-        def projection(points, *, n_components, **settings):
+        def projection(points, query=None, *, n_components, **settings):
             self.projection_calls.append((n_components, settings.copy()))
-            return points[:, :n_components].copy() * (1 + settings["min_dist"]), 0., 0., True
+            if query is not None:
+                points = np.vstack([points, query])
+            return points[:, :n_components] * (1 + settings["min_dist"]), 0., 0., True
 
         def chart(figure, *args, **kwargs):
             self.figures.append(figure)
@@ -67,6 +74,7 @@ class LinkedViewTests(unittest.TestCase):
 
         for name, replacement in (
             ("utils.embedding_runtime.get_umap_projection", projection),
+            ("utils.reference_projection.get_reference_projection", projection),
             ("utils.globe_view.render_globe", globe),
             ("streamlit.plotly_chart", chart),
         ):
@@ -135,15 +143,17 @@ class LinkedViewTests(unittest.TestCase):
     def test_2d_selection_filters_globe_and_survives_all_globe_dimensions(self):
         self.select_2d([1, 4, 9])
         self.assert_selection([1, 4, 9])
-        original_settings = self.app.session_state["applied_settings"].copy()
+        original_settings = self.projection_calls[-2][1]
+        self.assertEqual(original_settings["min_dist"], .15)
         original_xy = [np.column_stack((trace.x, trace.y)) for trace in self.figures[-1].data]
         for dimensions in range(4, 9):
             with self.subTest(dimensions=dimensions):
                 self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(dimensions).run()
                 self.assert_selection([1, 4, 9])
-                self.assertEqual(self.app.session_state["applied_settings"], original_settings)
+                self.assertEqual(self.projection_calls[-2], (2, original_settings))
                 for trace, xy in zip(self.figures[-1].data, original_xy):
                     np.testing.assert_array_equal(np.column_stack((trace.x, trace.y)), xy)
+        self.assertEqual(self.projection_calls[-1][1]["min_dist"], .75)
 
     def test_native_retained_stale_and_repeated_2d_events_do_not_lose_source_ids(self):
         self.select_2d([1, 4])
@@ -162,13 +172,13 @@ class LinkedViewTests(unittest.TestCase):
 
     def test_display_controls_keep_selection_and_describe_actual_projection(self):
         self.select_2d([1, 4])
-        original_settings = self.app.session_state["applied_settings"].copy()
+        original_settings = self.projection_calls[-2:]
         self.assertEqual(self.payloads[-1]["axis_labels"], ["UMAP 1", "UMAP 2", "UMAP 3"])
         for label, flag in (("Show axes", "show_axes"), ("Show hover labels", "show_hover_labels")):
             self.widget("checkbox", label).uncheck().run()
             self.assert_selection([1, 4])
             self.assertIs(self.payloads[-1][flag], False)
-            self.assertEqual(self.app.session_state["applied_settings"], original_settings)
+            self.assertEqual(self.projection_calls[-2:], original_settings)
         self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(8).run()
         self.assert_selection([1, 4])
         self.assertEqual(self.payloads[-1]["axis_labels"], ["Display PC 1", "Display PC 2", "Display PC 3"])
@@ -187,6 +197,68 @@ class LinkedViewTests(unittest.TestCase):
         self.assert_selection([])
         self.assertEqual(self.payloads[-1]["metadata"][0]["id"], "peptide-0-replacement")
 
+    def test_widgets_show_globe_study_defaults_and_apply_one_override_until_restored(self):
+        self.select_2d([0, 3])
+        self.assertEqual(self.widget("number_input", "min_dist").value, .05)
+        self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(8).run()
+        self.assertEqual(self.widget("number_input", "min_dist").value, .75)
+
+        self.widget("number_input", "min_dist").set_value(.2)
+        self.widget("button", "Apply projection settings").click().run()
+        self.assertEqual([(dims, params["min_dist"]) for dims, params in self.projection_calls[-2:]], [(2, .2), (8, .2)])
+        self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(3).run()
+        self.assertEqual(self.widget("number_input", "min_dist").value, .2)
+        self.assertEqual([(dims, params["min_dist"]) for dims, params in self.projection_calls[-2:]], [(2, .2), (3, .2)])
+
+        self.widget("button", "Use study settings").click().run()
+        self.assertEqual(self.widget("number_input", "min_dist").value, .05)
+        self.assertEqual([(dims, params["min_dist"]) for dims, params in self.projection_calls[-2:]], [(2, .15), (3, .05)])
+        self.assert_selection([0, 3])
+
+    def test_holdout_quality_defaults_to_reference_and_combined_scope_is_descriptive(self):
+        with patch("utils.embedding_runtime.get_trustworthiness", return_value=.8125) as score:
+            self.widget("selectbox", "Choose workflow").set_value("Holdout demo").run()
+            self.widget("number_input", "Held-out peptides").set_value(3).run()
+            self.assertFalse(self.app.exception, [item.message for item in self.app.exception])
+            self.assertFalse(self.app.error, [item.value for item in self.app.error])
+            untuned = projection_arguments(projection_defaults(9))
+            self.assertEqual(self.projection_calls[-2:], [(2, untuned), (3, untuned)])
+            score.assert_not_called()
+
+            self.widget("checkbox", "Calculate exact quality scores").check().run()
+            scope = self.widget("radio", "Quality evaluation rows")
+            self.assertEqual(scope.value, "Reference fit rows")
+            self.assertEqual(scope.options, ["Reference fit rows", "Reference and new rows"])
+            reference_calls = score.call_args_list
+            self.assertEqual(len(reference_calls), 2)
+
+            score.reset_mock()
+            scope.set_value("Reference and new rows").run()
+            combined_calls = score.call_args_list
+            self.assertEqual(len(combined_calls), 2)
+            for dimension, reference, combined in zip((2, 3), reference_calls, combined_calls):
+                self.assertEqual(reference.kwargs, {})
+                self.assertEqual(combined.kwargs, {})
+                reference_X, reference_coordinates = reference.args
+                combined_X, combined_coordinates = combined.args
+                self.assertEqual(reference_X.shape, (9, 8))
+                self.assertEqual(combined_X.shape, (12, 8))
+                np.testing.assert_array_equal(reference_X, combined_X[:9])
+                np.testing.assert_array_equal(reference_coordinates, combined_coordinates[:9])
+                np.testing.assert_array_equal(combined_coordinates, combined_X[:, :dimension] * (1 + untuned["min_dist"]))
+
+            captions = [item.value for item in self.app.caption]
+            self.assertTrue(any("k=5" in text and "cosine" in text and "Euclidean" in text for text in captions))
+            self.assertTrue(any("combined map" in text and "Study scores use only fit rows" in text for text in captions))
+
+    def test_overlay_blocks_a_veltri_manifest_with_an_incorrect_row_count(self):
+        manifest = {**example_manifest(), "shape": [11, 8]}
+        (self.embedding_path.parent / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
+        before = len(self.projection_calls)
+        self.widget("selectbox", "Choose workflow").set_value("Project onto Veltri").run()
+        self.assertTrue(any("manifest shape" in item.value for item in self.app.error))
+        self.assertEqual(len(self.projection_calls), before)
+
     def test_clear_button_ignores_retained_2d_state_and_allows_same_region_again(self):
         self.select_2d([1, 4])
         self.assert_selection([1, 4])
@@ -200,9 +272,16 @@ class LinkedViewTests(unittest.TestCase):
     def test_saved_selections_include_source_identity_and_original_projection_coordinates(self):
         selected = [1, 4]
         self.select_2d(selected)
-        self.widget("button", "Save 2D Selection").click().run()
+        self.widget("radio", "Point layout").set_value("Sphere surface").run()
+        with patch("utils.embedding_runtime.get_trustworthiness", return_value=.8125):
+            self.widget("checkbox", "Calculate exact quality scores").check().run()
+            self.widget("button", "Save 2D Selection").click().run()
         self.assert_selection(selected)
         two_dimensional = json.loads(next((self.root / "selections").glob("2d_selection_*.json")).read_text())
+        self.assertEqual(two_dimensional["quality_evaluation"]["point_layout"], "Sphere surface")
+        self.assertEqual(two_dimensional["quality_evaluation"]["projection_dimensions"], 3)
+        self.widget("checkbox", "Calculate exact quality scores").uncheck().run()
+        self.widget("radio", "Point layout").set_value("Inside globe").run()
         self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(8).run()
         self.widget("button", "Save 3D Sphere Coordinates").click().run()
         self.assert_selection(selected)
@@ -210,7 +289,6 @@ class LinkedViewTests(unittest.TestCase):
 
         expected_fingerprint = joblib_hash((np.load(self.embedding_path), pd.read_csv(self.metadata_path)))
         expected_ids = self.metadata.iloc[selected]["id"].tolist()
-        scale = 1 + self.app.session_state["applied_settings"]["min_dist"]
         for saved in (two_dimensional, eight_dimensional):
             self.assertEqual(saved["schema_version"], 2)
             self.assertEqual(saved["dataset"]["fingerprint"], expected_fingerprint)
@@ -223,14 +301,18 @@ class LinkedViewTests(unittest.TestCase):
             self.assertTrue({"numpy", "umap-learn", "scikit-learn"} <= saved["library_versions"].keys())
             self.assertEqual([row["row_index"] for row in saved["projection_coords"]], selected)
         self.assertEqual(two_dimensional["projection_dimensions"], 2)
+        self.assertEqual(two_dimensional["params"]["n_neighbors"], 6)
+        self.assertEqual(two_dimensional["params"]["min_dist"], .15)
         np.testing.assert_array_equal(
             [[row["UMAP1"], row["UMAP2"]] for row in two_dimensional["projection_coords"]],
-            (self.embeddings[:, :2] * scale)[selected],
+            (self.embeddings[:, :2] * 1.15)[selected],
         )
         self.assertEqual(eight_dimensional["sphere_dims"], 8)
+        self.assertEqual(eight_dimensional["params"]["n_neighbors"], 10)
+        self.assertEqual(eight_dimensional["params"]["min_dist"], .75)
         np.testing.assert_array_equal(
             [row["coordinates"] for row in eight_dimensional["projection_coords"]],
-            (self.embeddings * scale)[selected],
+            (self.embeddings * 1.75)[selected],
         )
         self.assertEqual([row["row_index"] for row in eight_dimensional["sphere_coords"]], selected)
         self.assertEqual([row["id"] for row in eight_dimensional["sphere_coords"]], expected_ids)

@@ -10,6 +10,7 @@ from joblib import Memory
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 memory = Memory(PROJECT_ROOT / ".cache" / "projections", verbose=0)
+QUALITY_METRIC = "cosine"
 
 
 @lru_cache(maxsize=1)
@@ -17,7 +18,7 @@ def dependency_versions():
     # Avoid reusing a projection made by a different scientific-library version.
     return tuple(
         (name, version(name))
-        for name in ("numpy", "umap-learn", "numba", "scikit-learn", "pynndescent")
+        for name in ("numpy", "umap-learn", "numba", "scikit-learn", "pynndescent", "scipy")
     )
 
 
@@ -55,15 +56,32 @@ def get_umap_projection(
     return embedding, fit_seconds, perf_counter() - start, cache_hit
 
 
-@memory.cache
-def _exact_trustworthiness(X, coordinates, n_neighbors, metric, library_versions):
+def evaluation_neighbors(n_samples):
+    """Use a fixed local scale, capped at sklearn's strict k < n / 2."""
+    if n_samples < 3:
+        raise ValueError("Trustworthiness requires at least three rows.")
+    return min(5, (n_samples - 1) // 2)
+
+
+def evaluate_trustworthiness(X, coordinates, n_neighbors=None, metric=QUALITY_METRIC):
+    """Rank neighbors in embedding space against Euclidean output coordinates."""
     from sklearn.manifold import trustworthiness
 
+    if len(X) != len(coordinates):
+        raise ValueError("Quality evaluation needs one projected coordinate per input row in the same order.")
+    if n_neighbors is None:
+        n_neighbors = evaluation_neighbors(len(X))
     return float(trustworthiness(X, coordinates, n_neighbors=n_neighbors, metric=metric))
 
 
-def get_trustworthiness(X, coordinates, n_neighbors, metric="euclidean"):
-    """Cache the full-data score, retaining the app's original Euclidean metric."""
+@memory.cache
+def _exact_trustworthiness(X, coordinates, n_neighbors, metric, library_versions):
+    return evaluate_trustworthiness(X, coordinates, n_neighbors, metric)
+
+
+def get_trustworthiness(X, coordinates, n_neighbors=None, metric=QUALITY_METRIC):
+    """Cache the same full-matrix evaluation used by the optimizer."""
     return _exact_trustworthiness(
-        X, coordinates, n_neighbors, metric, dependency_versions()
+        X, coordinates, evaluation_neighbors(len(X)) if n_neighbors is None else n_neighbors,
+        metric, dependency_versions()
     )

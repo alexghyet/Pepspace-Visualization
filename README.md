@@ -123,13 +123,12 @@ Open the app's top-right **⋮ → Settings → Choose app theme** selector and 
 
 ## Performance
 
-The app fits two independent projections: 2D for selection and the selected number of dimensions for the globe. Both use the same active sidebar settings and seed. `optuna_results/3d_params.json` supplies the initial shared baseline, with validated defaults if it is absent or invalid. Changing the globe dimension does not change these settings or move the 2D projection. Apply sidebar edits explicitly to change projection settings. Defaults tuned for Veltri can be adjusted and evaluated for other datasets.
+The app fits 2D for selection and the chosen 3D–8D projection for the globe. In automatic mode each fit resolves settings for its own dimension, the selected method, and the fingerprint of the exact validated fit matrix. Changing the globe dimension loads settings for that dimension and reuses the 2D fit. The sidebar identifies the settings source for each fit.
 
-* Edit the parameters and click **Apply projection settings** once to fit them together.
+* A matching study takes priority. With the full bundled Veltri reference, a historical parameter file with a matching embedding shape, method, and dimension can supply an unverified preset. Older 5D–7D presets without shape metadata are available as explicit overrides. Other unmatched fits use built-in settings.
+* The controls show values for the current globe dimension. **Apply projection settings** uses the edited values for both fits and keeps the override when the globe dimension changes. **Use study settings** restores automatic resolution.
 * Projection results are saved in `.cache/projections/` and reused for matching embedding contents, parameters, and scientific-library versions, including after restarting the app.
-* Display changes and selections reuse the saved projections. The app retains the random seed, all samples, and default optimization epochs.
-* **Calculate exact quality scores** is off initially. Enable it to compute full-data trustworthiness, which involves quadratic pairwise work. Scores are cached and use the existing Euclidean input-space metric. Skipping this evaluation changes no embeddings. For small datasets, the evaluation neighborhood is capped to meet scikit-learn's requirement that `k < n_samples / 2`.
-* The first unseen configuration still takes time, including UMAP/Numba startup and fitting. Removing the seed permits more parallel work but changes reproducibility; the app keeps the seed.
+* Display changes and selections reuse the saved projections. Fits use a fixed random seed and all fit rows. The first unseen configuration takes time for UMAP/Numba startup and fitting.
 
 Precompute the default projections before opening the app:
 
@@ -142,9 +141,16 @@ To also prepare exact quality scores, or prepare another sphere dimension:
 ```bash
 python scripts/precompute_projections.py --quality
 python scripts/precompute_projections.py --dimensions 5
+python scripts/precompute_projections.py --method densMAP --dimensions 5
 ```
 
-The script uses the same cache, validation, and shared baseline settings as the app, including when `--dimensions` changes. To precompute explicit alternative settings, pass `--params path/to/params.json` and use the matching settings in the app. **Clear Cache** clears saved projections and scores along with the in-memory data cache; the next render fits again. Cached results use local disk space as you explore new configurations.
+The script uses the app's cache and resolves the two fits independently. Pass `--embeddings path/to/embeddings.npy` for a custom matrix. To apply one explicit override to both fits, pass `--params path/to/params.json` and apply the same values in the app. **Clear Cache** clears saved projections and scores along with the in-memory data cache. The next render fits again.
+
+### Projection quality
+
+Enable **Calculate exact quality scores** to evaluate the 2D fit, the full n-dimensional fit, and the displayed 3D coordinates after any PCA or surface transformation. Exact trustworthiness requires quadratic pairwise work and scores are cached. The app evaluates all fit rows by default. Overlays evaluate **Reference fit rows** by default, with **Reference and new rows** available as a descriptive score for the combined map. Visibility and selection filters do not change the evaluation rows.
+
+Trustworthiness penalizes points that appear among the nearest neighbors in the projection but rank farther away in the input. Each evaluation uses `k = min(5, (n - 1) // 2)` neighbors for `n` evaluation rows. Cosine distance in the input matches the fitting metric, and projected distances use Euclidean geometry. Earlier scores used Euclidean input distances and are not directly comparable. The score measures local neighborhood agreement. Independent validation is needed to assess AMP biology, density preservation, global geometry, or generalization.
 
 ## Data
 
@@ -191,14 +197,28 @@ Select one of three modes in **Choose workflow**:
 | Project onto Veltri | Fits UMAP to Veltri and transforms new data into that reference map. |
 | Holdout demo | Splits Veltri or an uploaded dataset, fits UMAP only on reference rows, and transforms the held-out rows. |
 
+Open **How to use PepSpace** in the app for a walkthrough and downloadable
+minimal and detailed CSV templates. Once the app is open, upload, inspection,
+and export work entirely through the browser.
+
 In either upload workflow, choose **Peptide sequences (.csv)** or **Existing embeddings**.
 Sequences are embedded with the same official PeptideBERT v2.0 solubility weights,
-residue encoding, and masked-mean pooling as the default reference. Select the
-sequence column under **Metadata columns**, then click **Generate embeddings**.
+residue encoding, and masked-mean pooling as the default reference. Review the
+preview and check the suggestions under **Metadata columns**. If needed, change
+the separator, header setting, or column mappings. Row-level validation reports
+empty sequences, unsupported residues, and length errors before generation.
+Select **Generate embeddings** once the uploaded rows pass validation.
 The local checkpoint and matching configuration must be present in
-`.cache/peptidebert/v2.0/sol/`. Inference runs on CPU and is cached. AMP labels are
-optional; the encoder does not produce AMP predictions. Download the generated
-embedding/metadata/manifest ZIP to reuse the results.
+`.cache/peptidebert/v2.0/sol/`. Inference runs on CPU and is cached. IDs are
+optional and missing IDs use stable row identifiers. Blank AMP labels are
+unlabeled. Use **Map AMP values manually** to assign custom codes to AMP,
+non-AMP, or unlabeled. Download the embedding/metadata/manifest ZIP to reuse the
+results. It includes the original source columns.
+
+Use **Metadata fields to display** to add your own columns to the plot hover and
+selection table. Sequence length is derived when the sequence contains residue
+letters. **Download selected rows (.csv)** and **Download all projected rows
+(.csv)** include the original columns, mapped metadata, and projection coordinates.
 
 Existing vectors from any model can be explored independently. Veltri overlays
 additionally require the matching embedding `manifest.json`.
@@ -213,14 +233,20 @@ sequences remain together, so the actual holdout can be slightly larger. If no
 sequences are supplied, the split is by row. The reference needs at least three
 rows. The split fits UMAP and never retrains PeptideBERT; labels do not enter UMAP.
 
-**Show reference data** and **Show new data** independently control both plots,
-including hiding both. Reference points start faint and new points opaque; each
-layer has its own opacity slider. These controls never refit the map, recenter
-coordinates, or clear selected source rows. In overlay workflows the globe shows
+Under **Layers and labels**, the reference and new data layers each have
+visibility, point size, opacity, and an optional custom color. These settings
+apply to both plots. Reference points start smaller and faint, and new points
+start larger and opaque. Both layers follow **Color by** until you enable a custom
+color for that layer. Styling reuses the loaded projection coordinates and keeps
+selected source rows. In overlay workflows the globe shows
 all visible layers by default. Enable **Filter globe to selection** to restrict it
-to selected rows. A selected row can stay selected while its layer is hidden.
-Selections and exports use dataset identity and source-row indices, even when
-peptide IDs repeat.
+to selected visible rows. **AMPs only** shows confirmed AMP rows in both plots
+and works together with the layer controls. It is available when the dataset
+contains confirmed AMP labels. Hidden selected rows remain selected when you
+refine the visible selection. **Clear Selection** clears the whole selection.
+The selection summary reports visible and hidden counts and totals for AMP,
+non-AMP, and unlabeled rows. Selections and exports use dataset identity and
+source-row indices, even when peptide IDs repeat.
 
 **Color by** supports AMP status, label, activity, or dataset in both views.
 Optional `activity`, `activity_type`, and `pdb_id`/`structure_id` columns appear in
@@ -269,7 +295,7 @@ JSON exports also include the split, embedding provenance, and display transform
 
 The 3D component includes vendored browser dependencies: ScatterGL 0.0.13 and Three.js 0.125.2 in `utils/globe_frontend/vendor/`, with their upstream licenses in `SCATTER_GL_LICENSE` and `THREE_LICENSE`. They are served locally; running the app requires no CDN connection or npm installation.
 
-Selection JSON exports retain their existing fields and add schema version 2 provenance: dataset fingerprint, source paths, embedding shape/dtype, scientific-library versions, selected source row indices, and actual projection coordinates. The existing parameters include the metric and random seed. Globe exports contain both displayed coordinates and selected coordinates from the original n-dimensional UMAP result. Preserve the original embedding/metadata files and row order alongside an export to reproduce a run. The optimization script seeds both Optuna's sampler and UMAP; the embedding generator validates labels and sequences before loading the model.
+Both selection JSON exports include every selected peptide, including rows hidden by a layer or AMP filter. They record selected IDs and row indices, visible and hidden counts, hidden row indices, and active visibility filters. Schema version 2 provenance includes dataset and fit-matrix fingerprints, source paths, embedding shape and dtype, scientific-library versions, and the settings and source for each fit. When calculated, quality scores include the evaluation scope, row count, metrics, and neighborhood size. Globe exports contain both the displayed coordinates and the original n-dimensional coordinates for selected rows. Keep the original embedding and metadata files in their original row order alongside an export to reproduce a run.
 
 ## Project Structure
 
@@ -296,7 +322,7 @@ Pepspace-Visualization/
   utils/sphere_projection.py     Geometry-preserving display transformations
   utils/globe_view.py            Python-to-ScatterGL data and selection bridge
   utils/globe_frontend/          Native renderer, level grid/camera geometry, local assets
-  optuna_results/                UMAP optimization parameter files
+  optuna_results/                Projection studies and historical parameters
   tests/                         Geometry, caching, and selection checks
   .cache/                        Generated local caches (ignored)
 ```
@@ -339,11 +365,24 @@ downloading or substituting base ProtBERT weights, and records checkpoint and
 dataset hashes. The checkpoint task (e.g. solubility) describes its training;
 Veltri AMP labels remain metadata, not model predictions.
 
+### Projection parameter studies
+
+Run independent Optuna studies for each method and output dimension. These PowerShell commands use the bundled Veltri embeddings and allocate 75 trials to each method/dimension pair.
+
+```powershell
+.\.venv-x64\Scripts\python.exe scripts/optimize_umap.py --methods UMAP --dimensions 2 3 4 5 6 7 8 --trials 75
+.\.venv-x64\Scripts\python.exe scripts/optimize_umap.py --methods densMAP --dimensions 2 3 4 5 6 7 8 --trials 75
+```
+
+Use `--embeddings path/to/embeddings.npy` to study a custom validated matrix. Use `--results-dir optuna_staging` to stage records for review. The app and precompute script look in `optuna_results` by default. Within the results directory, each record is saved at `studies/<veltri|custom>/<fingerprint>/<method>_<dimension>d.json`, with a lowercase method such as `densmap_4d.json`.
+
+Each study maximizes exact fit-row trustworthiness with cosine input distances and Euclidean projected distances. The optimizer seeds both Optuna and UMAP, then refits and scores the winner with the recorded settings before atomically publishing its record. Records capture the matrix fingerprint and shape, method, dimension, score, trial count, search space, fit arguments, seed, metric, timestamp, and library versions. The optimizer leaves the historical parameter files in place.
+
 Useful scripts in this repository:
 
 ```text
 scripts/make_peptidebert_embeddings.py Generate Veltri embeddings with PeptideBERT
-scripts/optimize_umap.py             Run UMAP parameter optimization
+scripts/optimize_umap.py             Run independent UMAP and densMAP parameter studies
 scripts/precompute_projections.py    Prepare the app's persistent projection cache
 scripts/veltri_dataset.py            Prepare Veltri dataset inputs
 scripts/make_fake_csv.py             Create synthetic embeddings and metadata
@@ -352,7 +391,7 @@ scripts/make_real_csv.py             Export the legacy solubility dataset to CSV
 
 ## Tests
 
-Run the dataset, settings, geometry, projection-cache, and linked-selection regression checks. Linked-view tests use small temporary datasets and stub projection fitting; they exercise Streamlit reruns across 3D–8D without refitting the full dataset:
+Run the dataset, settings, quality, geometry, projection-cache, and linked-selection regression checks. Linked-view tests use small temporary datasets and stub projection fitting to exercise Streamlit reruns across 3D–8D.
 
 ```bash
 python -m unittest discover -s tests -v

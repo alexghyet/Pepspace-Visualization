@@ -14,7 +14,7 @@ TABLE_FORMATS = ("csv", "tsv", "parquet")
 _DIMENSION_NAME = re.compile(r"(?:emb(?:edding)?|dim(?:ension)?|vec(?:tor)?)[ _.-]?\d+", re.I)
 
 
-def read_table(contents, file_format, has_header=True):
+def read_table(contents, file_format, has_header=True, separator=None):
     if file_format == "parquet":
         frame = pd.read_parquet(BytesIO(contents), engine="pyarrow")
         if any(name is not None for name in frame.index.names):
@@ -22,7 +22,7 @@ def read_table(contents, file_format, has_header=True):
     elif file_format in ("csv", "tsv"):
         # Keep text IDs such as 0017 and NA intact through display and joining.
         # Read the header ourselves so pandas doesn't silently rename duplicate columns.
-        frame = pd.read_csv(BytesIO(contents), sep="," if file_format == "csv" else "\t",
+        frame = pd.read_csv(BytesIO(contents), sep=separator or ("," if file_format == "csv" else "\t"),
                             header=None, dtype=str, na_filter=False, skip_blank_lines=False)
         if has_header:
             frame.columns = frame.iloc[0].tolist()
@@ -50,20 +50,29 @@ def split_embedding_table(frame, dimensions, min_rows=3):
         raise ValueError("Choose at least two embedding columns from the uploaded table.")
     names = [column for column in frame if column in chosen]
     points = np.empty((len(frame), len(names)), dtype=np.float32)
+    invalid_rows = np.zeros(len(frame), dtype=bool)
+    invalid_columns = []
     for index, name in enumerate(names):
         values = frame[name]
-        try:
-            if values.dtype.kind not in "iufOSU":
-                raise ValueError
-            numeric = pd.to_numeric(values, errors="raise")
-            if numeric.dtype.kind not in "iuf":
-                raise ValueError
+        # Boolean and complex columns are not real-valued embedding dimensions.
+        if values.dtype.kind in "iufOSU":
+            numeric = pd.to_numeric(values, errors="coerce")
             with np.errstate(over="ignore", invalid="ignore"):
-                points[:, index] = numeric.to_numpy(dtype=np.float32, na_value=np.nan)
-        except (ValueError, TypeError, OverflowError) as error:
-            raise ValueError(f"Embedding column {name!r} must contain a real number in every row.") from error
-        if not np.isfinite(points[:, index]).all():
-            raise ValueError(f"Embedding column {name!r} has missing, infinite, or out-of-range values.")
+                points[:, index] = numeric.to_numpy(dtype=np.float32, na_value=np.nan) if numeric.dtype.kind in "iuf" else np.nan
+        else:
+            points[:, index] = np.nan
+        invalid = ~np.isfinite(points[:, index])
+        if invalid.any():
+            invalid_rows |= invalid
+            invalid_columns.append(name)
+    if invalid_columns:
+        rows = np.flatnonzero(invalid_rows) + 1
+        examples = ", ".join(map(str, rows[:5]))
+        raise ValueError(
+            f"{len(frame) - len(rows):,} valid · {len(rows):,} invalid peptides. "
+            f"Selected embedding columns {', '.join(map(repr, invalid_columns))} need finite real numbers. "
+            f"Check data rows such as {examples}."
+        )
     return validate_embeddings(points, min_rows=min_rows), frame.drop(columns=names)
 
 

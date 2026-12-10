@@ -8,6 +8,7 @@ VOCAB = dict(zip(
     ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', 'L', 'A', 'G',
      'V', 'E', 'S', 'I', 'K', 'R', 'D', 'T', 'P', 'N', 'Q', 'F',
      'Y', 'M', 'H', 'C', 'W', 'X', 'U', 'B', 'Z', 'O'], range(30)))
+MAX_SEQUENCE_LENGTH = 512  # The existing BertConfig position limit.
 
 
 def encode_sequence(sequence, vocab_size, max_length):
@@ -16,12 +17,25 @@ def encode_sequence(sequence, vocab_size, max_length):
     sequence = sequence.strip().upper()
     if len(sequence) > max_length:
         raise ValueError(f'Sequence length {len(sequence)} exceeds {max_length}; no silent truncation.')
-    if any(aa not in VOCAB for aa in sequence):
-        raise ValueError('Sequence contains unsupported residues or internal whitespace.')
+    unsupported = sorted(set(sequence) - VOCAB.keys())
+    if unsupported:
+        raise ValueError(f"Unsupported characters or internal whitespace: {', '.join(map(repr, unsupported))}.")
     ids = [VOCAB[aa] for aa in sequence]
     if max(ids) >= vocab_size:
-        raise ValueError('Sequence contains residues outside this checkpoint vocabulary.')
+        residues = sorted({aa for aa in sequence if VOCAB[aa] >= vocab_size})
+        raise ValueError(f"Residues outside the PeptideBERT checkpoint vocabulary: {', '.join(residues)}.")
     return ids
+
+
+def sequence_issues(sequences, vocab_size):
+    """Check every row with the same encoding rules used for inference."""
+    issues = {}
+    for row, sequence in enumerate(sequences):
+        try:
+            encode_sequence(sequence, vocab_size, MAX_SEQUENCE_LENGTH)
+        except ValueError as error:
+            issues[row] = str(error)
+    return issues
 
 
 def sha256(path):
@@ -61,8 +75,19 @@ def encoder_weights(checkpoint):
     raise ValueError('Expected a PeptideBERT model_state_dict or bert_state_dict checkpoint.')
 
 
-def load_encoder(checkpoint_path, config_path, *, device="cpu", expected_hash=None, expected_config=None):
+def read_encoder_config(path):
     import yaml
+
+    try:
+        config = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ValueError("The local PeptideBERT configuration is malformed.") from error
+    if not isinstance(config, dict) or type(config.get("vocab_size")) is not int or config["vocab_size"] < 1:
+        raise ValueError("The local PeptideBERT configuration needs a positive vocabulary size.")
+    return config
+
+
+def load_encoder(checkpoint_path, config_path, *, device="cpu", expected_hash=None, expected_config=None):
     from transformers import BertConfig, BertModel
 
     checkpoint_path = Path(checkpoint_path)
@@ -70,7 +95,7 @@ def load_encoder(checkpoint_path, config_path, *, device="cpu", expected_hash=No
         raise ValueError("PeptideBERT weights are missing. Restore the official solubility checkpoint in .cache/peptidebert/v2.0/sol/.")
     if expected_hash and sha256(checkpoint_path) != expected_hash:
         raise ValueError("Local PeptideBERT weights do not match the Veltri reference checkpoint.")
-    config = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    config = read_encoder_config(config_path)
     network = network_settings(config)
     if expected_config is not None and (network != network_settings(expected_config)
                                         or config['vocab_size'] != expected_config['vocab_size']):
@@ -79,6 +104,7 @@ def load_encoder(checkpoint_path, config_path, *, device="cpu", expected_hash=No
         vocab_size=config['vocab_size'], hidden_size=network['hidden_size'],
         num_hidden_layers=network['hidden_layers'], num_attention_heads=network['attn_heads'],
         hidden_dropout_prob=network['dropout'],
+        max_position_embeddings=MAX_SEQUENCE_LENGTH,
     )
     model = BertModel(bert_config)
     model.load_state_dict(encoder_weights(load_checkpoint(checkpoint_path)), strict=True)

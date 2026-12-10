@@ -72,8 +72,11 @@ function setInteractionMode(select) {
 }
 
 function updateSelectionCount(sourceIndices) {
-  const count = new Set(sourceIndices).size;
+  const uniqueIndices = [...new Set(sourceIndices)];
+  const count = uniqueIndices.length;
+  const hidden = uniqueIndices.filter(index => !localBySource.has(index)).length;
   countLabel.textContent = `${displayedMetadata.length.toLocaleString()} shown · ${count.toLocaleString()} selected`;
+  if (hidden) countLabel.textContent += ` · ${hidden.toLocaleString()} selected hidden`;
   clearButton.disabled = count === 0;
 }
 
@@ -83,8 +86,12 @@ function showHover(index) {
   const classLabel = peptide && peptide.is_amp === true ? "AMP"
     : peptide && peptide.is_amp === false ? "Non-AMP" : "Unlabeled";
   const mappedLabel = peptide?.display_label;
+  const length = peptide?.sequence_length == null ? "" : ` · Length: ${peptide.sequence_length}`;
+  const fields = Object.entries(peptide?.hover_metadata || {})
+    .filter(([, value]) => value !== "")
+    .map(([name, value]) => ` · ${name}: ${value}`).join("");
   details.textContent = peptide
-    ? `ID: ${peptide.id} · ${classLabel}${mappedLabel ? ` · Label: ${mappedLabel}` : ""} · ${peptide.dataset || ""} ${peptide.role || ""} · Activity: ${peptide.activity || "Unknown"} · Sequence: ${peptide.sequence}${peptide.structure_id ? ` · Structure: ${peptide.structure_id}` : ""}`
+    ? `ID: ${peptide.id} · ${classLabel}${mappedLabel ? ` · Label: ${mappedLabel}` : ""} · ${peptide.dataset || ""} ${peptide.role || ""} · Activity: ${peptide.activity || "Unknown"} · Sequence: ${peptide.sequence}${length}${peptide.structure_id ? ` · Structure: ${peptide.structure_id}` : ""}${fields}`
     : "Hover over a peptide to see its ID, sequence, and class.";
   hoverLabel.hidden = !peptide || payload?.show_hover_labels === false;
   if (peptide && !hoverLabel.hidden) {
@@ -159,19 +166,20 @@ function localSelection(sourceIndices) {
   return [...new Set(sourceIndices)].map(index => localBySource.get(index)).filter(index => index !== undefined);
 }
 
-function emitSelection(localIndices) {
+function emitSelection(localIndices, clearAll = false) {
   if (!payload) return;
   const selected = [...new Set(localIndices)].filter(index => Number.isInteger(index) && index >= 0 && index < displayedMetadata.length);
   const sourceIndices = selected.map(index => displayedMetadata[index].row_index);
   const revision = payload.selection_revision;
-  payload = {...payload, selected_indices: sourceIndices};
-  updateSelectionCount(sourceIndices);
+  const hiddenIndices = clearAll ? [] : (payload.selected_indices || []).filter(index => !localBySource.has(index));
+  payload = {...payload, selected_indices: [...sourceIndices, ...hiddenIndices]};
+  updateSelectionCount(payload.selected_indices);
   // Native rectangle selection also considers frame vertices. Filter those out
   // after its internal onSelect finishes; hydration never emits an event.
   queueMicrotask(() => {
     scatter.select(selected);
     send("streamlit:setComponentValue", {
-      value: {revision, selected_indices: sourceIndices, event_id: `${eventSession}-${++eventCounter}`},
+      value: {revision, selected_indices: sourceIndices, clear_all: clearAll, event_id: `${eventSession}-${++eventCounter}`},
       dataType: "json",
     });
   });
@@ -216,14 +224,29 @@ function makeDataset(data) {
 // Compatibility adapter for the pinned ScatterGL 0.0.13 bundle only. The public
 // API has no style setter or way to exclude the globe grid from point picking.
 // Keep these accesses here so a future library upgrade has one place to check.
+function installPinnedPointSizing(viewer) {
+  const generateScales = viewer.generatePointScaleFactorArray;
+  if (typeof generateScales !== "function") {
+    throw new Error("The bundled ScatterGL version does not support per-point sizing.");
+  }
+  // Use the native hover/selection multipliers and apply each layer's base size.
+  // ScatterGL uses the same scale attribute for drawing and point picking.
+  viewer.generatePointScaleFactorArray = function (dataset) {
+    const scales = generateScales.call(this, dataset);
+    displayedMetadata.forEach((peptide, index) => {
+      scales[index] *= Math.max(0.2, Number(peptide.point_size ?? payload.point_size) / 3 || 1);
+    });
+    return scales;
+  };
+}
+
 function applyPinnedLibraryStyles() {
   if (!scatter || !scatter.styles || !scatter.styles.point) {
     throw new Error("The bundled ScatterGL version does not support the style adapter.");
   }
-  const scale = Math.max(0.2, Number(payload.point_size) / 3 || 1);
-  scatter.styles.point.scaleDefault = scale;
-  scatter.styles.point.scaleSelected = scale * 1.65;
-  scatter.styles.point.scaleHover = scale * 1.8;
+  scatter.styles.point.scaleDefault = 1;
+  scatter.styles.point.scaleSelected = 1.65;
+  scatter.styles.point.scaleHover = 1.8;
   scatter.styles.backgroundColor = background;
   scatter.styles.fog.color = background;
   if (scatter.scatterPlot && scatter.scatterPlot.renderer) scatter.scatterPlot.renderer.setClearColor(background, 1);
@@ -317,7 +340,7 @@ function render(data, theme) {
         showLabelsOnHover: false,
         pointColorer: colorPoint,
         onHover: showHover,
-        onSelect: emitSelection,
+        onSelect: indices => emitSelection(indices),
         styles: {
           backgroundColor: background,
           axesVisible: true,
@@ -327,6 +350,7 @@ function render(data, theme) {
           label3D: {color: "#ffffff", backgroundColor: "rgba(0,0,0,0)", scale: 3.2},
         },
       });
+      installPinnedPointSizing(scatter);
       scatter.render(dataset);
       setInteractionMode(selecting);
     } else scatter.updateDataset(dataset);
@@ -334,7 +358,7 @@ function render(data, theme) {
     globeVisible = null;
     showHover(null);
   }
-  // Color/opacity controls update metadata even when geometry is reused.
+  // Layer styles update metadata even when geometry is reused.
   const metadataByRow = new Map(data.metadata.map(row => [row.row_index, row]));
   displayedMetadata = displayedMetadata.map(row => metadataByRow.get(row.row_index));
   if (globeVisible !== Boolean(data.show_globe)) {
@@ -368,7 +392,7 @@ document.getElementById("reset").addEventListener("click", () => {
 viewControl.addEventListener("change", () => {
   if (scatter && viewControl.value !== "custom") resetPinnedLibraryCamera(viewControl.value);
 });
-clearButton.addEventListener("click", () => emitSelection([]));
+clearButton.addEventListener("click", () => emitSelection([], true));
 displayControl.addEventListener("change", () => {
   if (!scatter) return;
   renderMode = displayControl.value;

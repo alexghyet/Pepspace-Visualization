@@ -26,6 +26,8 @@ def create_globe_scatter(
             "row_index": int(row.row_index),
             "id": identifier,
             "sequence": str(row.sequence),
+            "sequence_length": getattr(row, "sequence_length", None),
+            "hover_metadata": getattr(row, "hover_metadata", {}),
             "is_amp": is_amp,
             "label": f"{identifier} | {display_label or class_label}",
             "display_label": display_label,
@@ -37,6 +39,7 @@ def create_globe_scatter(
             "visible": bool(getattr(row, "visible", True)),
             "color": getattr(row, "color", None),
             "opacity": float(getattr(row, "point_opacity", opacity)),
+            "point_size": int(getattr(row, "point_size", point_size)),
         })
     return {
         "points": sphere_df[["x", "y", "z"]].to_numpy(dtype=float).tolist(),

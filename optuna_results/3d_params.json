@@ -1,10 +1,20 @@
 {
     "best_params": {
         "method": "densMAP 3d",
-        "n_neighbors": 5,
-        "min_dist": 0.0018245083232441683,
-        "dens_lambda": 0.11649285454082424
+        "n_neighbors": 20,
+        "min_dist": 0.49970674704384266,
+        "dens_lambda": 0.20349256488755416
     },
-    "best_score": 0.8935282223036664,
-    "timestamp": "2026-04-30 23:09:35"
+    "best_score": 0.9869120802543425,
+    "timestamp": "2026-11-24 16:52:16",
+    "n_trials": 75,
+    "n_components": 3,
+    "embedding_shape": [
+        3556,
+        256
+    ],
+    "metric": "cosine",
+    "quality_metric": "euclidean",
+    "quality_neighbors": 5,
+    "seed": 42
 }

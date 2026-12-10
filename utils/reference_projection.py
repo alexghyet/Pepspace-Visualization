@@ -14,9 +14,7 @@ from utils.embedding_runtime import dependency_versions, memory
 def fit_reference(reference, parameters, versions):
     import umap.umap_ as umap
 
-    kwargs = dict(parameters)
-    if len(reference) <= kwargs["n_components"] + 1:
-        kwargs["init"] = "random"
+    kwargs = reference_fit_arguments(len(reference), parameters)
     start = perf_counter()
     reducer = umap.UMAP(**kwargs).fit(reference)
     coordinates = reducer.embedding_.copy()
@@ -39,6 +37,12 @@ def reference_parameters(n_components, n_neighbors, min_dist, metric, seed, meth
         raise ValueError("Reference overlays require UMAP; densMAP cannot transform unseen points.")
     return dict(n_components=n_components, n_neighbors=n_neighbors, min_dist=min_dist,
                 metric=metric, random_state=seed, transform_seed=seed, n_jobs=1)
+
+
+def reference_fit_arguments(sample_count, parameters):
+    if sample_count <= parameters["n_components"] + 1:
+        return {**parameters, "init": "random"}
+    return dict(parameters)
 
 
 def get_reference_projection(reference, query, **settings):
@@ -79,14 +83,16 @@ def apply_display(coordinates, transform, layout="Inside globe"):
     return np.divide(centered, norms, out=np.zeros_like(centered), where=norms > 0)
 
 
-def reference_bundle(reference, dimensions, settings, provenance):
+def reference_bundle(reference, dimensions, settings, provenance, *, settings_by_dimension=None):
     """Export only locally fitted models; the app never loads uploaded pickles."""
     bundle = {"schema_version": 1, "provenance": provenance, "versions": dependency_versions(), "models": {}}
     for dimension in dimensions:
-        params = reference_parameters(n_components=dimension, **settings)
+        applied = settings if settings_by_dimension is None else settings_by_dimension[dimension]
+        params = reference_parameters(n_components=dimension, **applied)
         reducer, coordinates, _ = fit_reference(reference, params, dependency_versions())
         bundle["models"][dimension] = {
             "reducer": reducer, "coordinates": coordinates,
+            "parameters": reference_fit_arguments(len(reference), params),
             "display": fit_display(coordinates) if dimension >= 3 else None,
         }
     stream = BytesIO()

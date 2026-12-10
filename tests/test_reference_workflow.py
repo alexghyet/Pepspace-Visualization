@@ -69,6 +69,48 @@ class ReferenceWorkflowTests(unittest.TestCase):
                 self.assertIn("display", bundle["models"][3])
                 self.assertEqual(bundle["provenance"], {"test": True})
 
+    def test_reference_bundle_exports_the_fitted_settings_for_each_dimension(self):
+        reference = np.random.default_rng(29).normal(size=(14, 8)).astype("float32")
+        common = dict(n_neighbors=5, min_dist=.1, metric="cosine", seed=42, method="UMAP")
+        by_dimension = {
+            2: {**common, "n_neighbors": 4, "min_dist": .2},
+            8: {**common, "n_neighbors": 7, "min_dist": .5},
+        }
+
+        def fit(rows, params, versions):
+            reducer = FakeReducer(**params)
+            return reducer, rows[:, :params["n_components"]].copy(), 0.
+
+        with patch.object(projection, "fit_reference", side_effect=fit) as fitted:
+            bundle = joblib.load(BytesIO(projection.reference_bundle(
+                reference, (2, 8), common, {"mode": "overlay"}, settings_by_dimension=by_dimension,
+            )))
+        self.assertEqual(set(bundle["models"]), {2, 8})
+        for call, dimension in zip(fitted.call_args_list, (2, 8)):
+            np.testing.assert_array_equal(call.args[0], reference)
+            parameters = projection.reference_parameters(n_components=dimension, **by_dimension[dimension])
+            model = bundle["models"][dimension]
+            self.assertEqual(call.args[1], parameters)
+            self.assertEqual(model["parameters"], parameters)
+            self.assertEqual(model["reducer"].parameters, parameters)
+            np.testing.assert_array_equal(model["coordinates"], reference[:, :dimension])
+
+    def test_small_reference_bundle_records_random_initialization(self):
+        reference = np.random.default_rng(32).normal(size=(4, 8)).astype("float32")
+        settings = dict(n_neighbors=3, min_dist=.1, metric="cosine", seed=42, method="UMAP")
+        module = types.ModuleType("umap.umap_")
+        module.UMAP = FakeReducer
+        package = types.ModuleType("umap")
+        package.umap_ = module
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            projection, "fit_reference", Memory(directory, verbose=0).cache(projection.fit_reference.func)
+        ), patch.dict("sys.modules", {"umap": package, "umap.umap_": module}):
+            bundle = joblib.load(BytesIO(projection.reference_bundle(reference, (2, 3), settings, {})))
+        self.assertNotIn("init", bundle["models"][2]["parameters"])
+        model = bundle["models"][3]
+        self.assertEqual(model["parameters"]["init"], "random")
+        self.assertEqual(model["parameters"], model["reducer"].parameters)
+
     def test_overlay_rejects_other_models_and_dimensions_even_when_numeric(self):
         ref = example_manifest()
         check_compatibility(ref, copy.deepcopy(ref), 8)
@@ -79,6 +121,8 @@ class ReferenceWorkflowTests(unittest.TestCase):
         for bad in (None, {}, {**ref, "shape": [4, 9]}):
             with self.assertRaises(ValueError):
                 check_compatibility(ref, bad, 8)
+        with self.assertRaisesRegex(ValueError, "truncation"):
+            check_compatibility(ref, {**ref, "truncation": 0}, 8)
 
     def test_single_query_is_allowed_but_a_fit_still_requires_three_rows(self):
         one = np.ones((1, 8))

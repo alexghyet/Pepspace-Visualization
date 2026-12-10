@@ -9,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from scripts import precompute_projections
+from utils.project_paths import EMBEDDINGS_PATH
 
 from utils.projection_settings import (
     load_optuna_parameters, projection_arguments, projection_defaults,
@@ -64,27 +65,87 @@ class ProjectionSettingsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "3d_params.json"):
                     load_optuna_parameters(path)
 
-    def test_cli_dimension_switch_keeps_shared_baseline_settings(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "optuna_results").mkdir()
-            (root / "optuna_results/3d_params.json").write_text(
-                json.dumps({"best_params": {"n_neighbors": 4, "min_dist": 0.02}}), encoding="utf-8",
+    def cli_setup(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "optuna_results").mkdir()
+        veltri = root / EMBEDDINGS_PATH
+        veltri.parent.mkdir(parents=True)
+        X = np.random.default_rng(73).normal(size=(20, 8)).astype("float32")
+        np.save(veltri, X)
+        return root, X
+
+    def run_cli(self, root, *flags):
+        with patch.object(precompute_projections, "PROJECT_ROOT", root), patch(
+            "sys.argv", ["precompute_projections.py", *flags],
+        ), patch.object(precompute_projections, "get_umap_projection", return_value=(None, 0, 0, True)) as fit, redirect_stdout(StringIO()) as output:
+            precompute_projections.main()
+        return [call.kwargs for call in fit.call_args_list], output.getvalue()
+
+    def test_cli_resolves_dimension_specific_matching_legacy_settings_for_veltri(self):
+        root, X = self.cli_setup()
+        for dimension, params in {
+            2: dict(method="UMAP 2d", n_neighbors=7, min_dist=.2),
+            3: dict(method="UMAP 3d", n_neighbors=4, min_dist=.02),
+            8: dict(method="UMAP 8d", n_neighbors=12, min_dist=.8),
+        }.items():
+            (root / "optuna_results" / f"{dimension}d_params.json").write_text(
+                json.dumps({"best_params": params, "embedding_shape": list(X.shape)}), encoding="utf-8",
             )
-            (root / "optuna_results/5d_params.json").write_text(
-                json.dumps({"best_params": {"n_neighbors": 12, "min_dist": 0.8}}), encoding="utf-8",
-            )
-            embeddings = root / "points.npy"
-            np.save(embeddings, np.arange(160).reshape(20, 8))
-            with patch.object(precompute_projections, "PROJECT_ROOT", root), patch(
-                "sys.argv", ["precompute_projections.py", "--dimensions", "5", "--embeddings", str(embeddings)],
-            ), patch.object(precompute_projections, "get_umap_projection", return_value=(None, 0, 0, True)) as fit, redirect_stdout(StringIO()):
-                precompute_projections.main()
-            self.assertEqual([call.kwargs["n_components"] for call in fit.call_args_list], [2, 5])
-            for call in fit.call_args_list:
-                self.assertEqual(call.kwargs["n_neighbors"], 4)
-                self.assertEqual(call.kwargs["min_dist"], 0.02)
-                self.assertEqual(call.kwargs["seed"], 42)
+        calls, output = self.run_cli(root, "--dimensions", "8")
+        self.assertEqual([params.pop("n_components") for params in calls], [2, 8])
+        self.assertEqual(calls, [
+            projection_arguments(projection_defaults(20, dict(n_neighbors=7, min_dist=.2))),
+            projection_arguments(projection_defaults(20, dict(n_neighbors=12, min_dist=.8))),
+        ])
+        self.assertIn("legacy", output.lower())
+
+    def test_cli_rejects_unrelated_legacy_parameters_and_applies_explicit_override(self):
+        root, X = self.cli_setup()
+        (root / "optuna_results/2d_params.json").write_text(json.dumps({
+            "best_params": dict(method="UMAP 2d", n_neighbors=9, min_dist=.6),
+            "embedding_shape": list(X.shape),
+        }), encoding="utf-8")
+        (root / "optuna_results/8d_params.json").write_text(json.dumps({
+            "best_params": dict(method="densMAP 8d", n_neighbors=11, min_dist=.4, dens_lambda=.2),
+            "embedding_shape": list(X.shape),
+        }), encoding="utf-8")
+        untuned = projection_arguments(projection_defaults(len(X)))
+        calls, _ = self.run_cli(root, "--dimensions", "8", "--method", "UMAP")
+        self.assertEqual(calls[0]["n_neighbors"], 9)
+        self.assertEqual(calls[1], {**untuned, "n_components": 8})
+        calls, _ = self.run_cli(root, "--dimensions", "8", "--method", "densMAP")
+        self.assertEqual(calls[0], {
+            **projection_arguments(projection_defaults(len(X), {"method": "densMAP"})), "n_components": 2,
+        })
+        self.assertEqual(calls[1]["method"], "densMAP")
+        self.assertEqual(calls[1]["n_neighbors"], 11)
+        self.assertEqual(calls[1]["dens_lambda"], .2)
+
+        embeddings = root / "uploaded.npy"
+        np.save(embeddings, X)
+        calls, _ = self.run_cli(root, "--dimensions", "8", "--method", "UMAP", "--embeddings", str(embeddings))
+        self.assertEqual(calls, [{**untuned, "n_components": dims} for dims in (2, 8)])
+
+        override = root / "override.json"
+        explicit = dict(method="densMAP", n_neighbors=8, min_dist=.35, dens_lambda=.25)
+        override.write_text(json.dumps({"best_params": explicit}), encoding="utf-8")
+        calls, _ = self.run_cli(root, "--dimensions", "8", "--params", str(override))
+        expected = projection_arguments(projection_defaults(len(X), explicit))
+        self.assertEqual(calls, [{**expected, "n_components": dims} for dims in (2, 8)])
+
+    def test_cli_uses_per_fit_defaults_for_invalid_automatic_settings(self):
+        root, X = self.cli_setup()
+        (root / "optuna_results/3d_params.json").write_text("invalid", encoding="utf-8")
+        (root / "optuna_results/2d_params.json").write_text(json.dumps({
+            "best_params": dict(method="UMAP 2d", n_neighbors=9, min_dist=.6),
+            "embedding_shape": list(X.shape),
+        }), encoding="utf-8")
+        calls, output = self.run_cli(root)
+        self.assertEqual(calls[0]["n_neighbors"], 9)
+        self.assertEqual(calls[1], {**projection_arguments(projection_defaults(len(X))), "n_components": 3})
+        self.assertIn("3D: UMAP, Untuned defaults", output)
 
 
 if __name__ == "__main__":

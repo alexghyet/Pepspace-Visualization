@@ -11,9 +11,12 @@ import pandas as pd
 from utils.dataset import build_plot_dataframe, parse_amp_labels, pick_col
 from utils.peptidebert import network_settings
 
-SEQUENCE_COLUMNS = ["sequence", "aa_seq", "seq", "peptide", "peptide_sequence", "amp_sequence"]
+SEQUENCE_COLUMNS = ["sequence", "aa_seq", "seq", "peptide", "peptide_sequence", "amp_sequence", "aa_sequence",
+                    "amino_acid_sequence", "protein_sequence", "mature_sequence", "residues", "aas"]
 ID_COLUMNS = ["peptide_id", "id", "identifier", "name", "entry", "accession", "sample_id", "sample_identifier", "peptide_name",
-              "specimen_id", "specimen_no"]
+              "specimen_id", "specimen_no", "record_id", "entry_id", "sequence_id", "accession_number"]
+AMP_COLUMNS = ["is_amp", "amp", "amp_status", "amp_label", "amp_class", "amp_classification", "antimicrobial_status",
+               "is_antimicrobial", "antimicrobial_peptide"]
 ACTIVITY_COLUMNS = ["activity", "activity_type", "type_of_activity", "function", "label", "class"]
 IDENTITY_FIELDS = ("model", "task", "checkpoint_sha256", "pooling", "encoding", "truncation")
 
@@ -26,7 +29,10 @@ def check_compatibility(reference, candidate, feature_count):
         shape = manifest.get("shape")
         if not isinstance(shape, list) or len(shape) != 2 or shape[1] != feature_count:
             raise ValueError(f"The {name} manifest's embedding dimensions do not match the data.")
-    mismatches = [field for field in IDENTITY_FIELDS if reference[field] != candidate[field]]
+    mismatches = [
+        field for field in IDENTITY_FIELDS
+        if type(reference[field]) is not type(candidate[field]) or reference[field] != candidate[field]
+    ]
     if "config" in reference:
         try:
             if (network_settings(reference["config"]) != network_settings(candidate["config"])
@@ -49,10 +55,22 @@ def read_manifest(contents, embedding_bytes=None):
 
 
 def default_columns(meta):
+    # Treat separators in common headers as equivalent while preferring exact aliases.
+    def suggest(aliases):
+        exact = pick_col(meta, aliases)
+        if exact is not None:
+            return exact
+        aliases = set(aliases)
+        for column in meta:
+            normalized = "_".join(str(column).casefold().replace("-", " ").split())
+            if normalized in aliases:
+                return column
+        return None
+
     columns = dict(
-        seq_col=pick_col(meta, SEQUENCE_COLUMNS), id_col=pick_col(meta, ID_COLUMNS),
+        seq_col=suggest(SEQUENCE_COLUMNS), id_col=suggest(ID_COLUMNS),
         label_col=pick_col(meta, ["source", "label", "class", "family", "dataset", "type", "cohort"]),
-        amp_col=pick_col(meta, ["is_amp", "AMP"]),
+        amp_col=suggest(AMP_COLUMNS),
         activity_col=pick_col(meta, ACTIVITY_COLUMNS),
         structure_col=pick_col(meta, ["pdb_id", "structure_id", "pdb"]),
     )
@@ -61,7 +79,7 @@ def default_columns(meta):
         # A generic binary class can mean anything. Infer AMP only from an explicit AMP name.
         if labels.astype("string").str.strip().str.fullmatch(r"(?:non[\s_-]*)?amp", case=False).any():
             try:
-                parse_amp_labels(labels)
+                parse_amp_labels(labels, allow_unlabeled=True)
                 columns["amp_col"] = columns["label_col"]
             except ValueError:
                 pass
@@ -70,7 +88,10 @@ def default_columns(meta):
 
 def plot_metadata(meta, *, columns=None, name="Veltri", role="Dataset", source_rows=None):
     columns = default_columns(meta) if columns is None else columns
-    df = build_plot_dataframe(meta, **{key: columns[key] for key in ("seq_col", "id_col", "label_col", "amp_col")})
+    df = build_plot_dataframe(meta, **{key: columns[key] for key in ("seq_col", "id_col", "label_col", "amp_col")},
+                              amp_mapping=columns.get("amp_mapping"), allow_unlabeled=True)
+    sequence = df["sequence"].str.strip()
+    df["sequence_length"] = sequence.str.len().astype(object).where(sequence.str.fullmatch(r"[A-Za-z]+"), None)
     for field, column, fallback in (
         ("activity", columns["activity_col"], "Unknown"),
         ("structure_id", columns["structure_col"], ""),
@@ -116,6 +137,7 @@ class Workflow:
     manifest: dict | None = None
     reference_count: int = 0
     query_manifest: dict | None = None
+    full_veltri_reference: bool = False
 
     @property
     def overlay(self):

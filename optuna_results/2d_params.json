@@ -2,8 +2,18 @@
     "best_params": {
         "method": "UMAP 2d",
         "n_neighbors": 5,
-        "min_dist": 0.003875516776081243
+        "min_dist": 0.04403361773087839
     },
-    "best_score": 0.8540068043213876,
-    "timestamp": "2026-04-30 17:12:40"
+    "best_score": 0.9787427889157598,
+    "timestamp": "2026-11-24 15:37:22",
+    "n_trials": 75,
+    "n_components": 2,
+    "embedding_shape": [
+        3556,
+        256
+    ],
+    "metric": "cosine",
+    "quality_metric": "euclidean",
+    "quality_neighbors": 5,
+    "seed": 42
 }
