@@ -13,6 +13,7 @@ from utils.embedding_runtime import (
     get_trustworthiness, memory,
 )
 from utils.globe_view import create_globe_scatter, parse_globe_selection, render_globe
+from utils.linked_selection import LinkedSelection
 from utils.projection_settings import (
     embedding_fingerprint, initial_projection_method, load_study_parameters,
     projection_arguments as make_projection_arguments, projection_defaults,
@@ -255,16 +256,9 @@ except (ValueError, RuntimeError) as error:
 
 # Keep selections tied to source rows, independently of any display projection.
 plot_revision = joblib_hash((dataset_revision, df, arguments_by_dimension[2]))
-if st.session_state.get("selection_dataset_revision") != dataset_revision:
-    st.session_state.pop("selected_indices", None)
-    st.session_state.pop("selected_bbox", None)
-    st.session_state.pop("last_2d_selection", None)
-    st.session_state.pop("last_globe_event", None)
-    st.session_state["selection_generation"] = 0
-    st.session_state["selection_dataset_revision"] = dataset_revision
-elif st.session_state.get("plot_revision") != plot_revision:
-    st.session_state.pop("selected_bbox", None)
-st.session_state["plot_revision"] = plot_revision
+selection = LinkedSelection(
+    st.session_state, dataset_revision=dataset_revision, plot_revision=plot_revision, row_count=len(df),
+)
 
 export_context = {
     "schema_version": 2,
@@ -404,7 +398,7 @@ for trace in fig_2d.data:
 if workflow.overlay:
     fig_2d.data = (*reference_traces, *query_traces)
 # Native 3D selections highlight the same source rows in the 2D view.
-active_selection = set(st.session_state.get("selected_indices", []))
+active_selection = set(selection.rows)
 has_visible_selection = any(visible_mask[index] for index in active_selection)
 for trace in fig_2d.data:
     trace.selectedpoints = (
@@ -421,61 +415,28 @@ fig_2d.update_layout(
     uirevision=plot_revision,
 )
 
-def record_2d_selection():
-    # A fresh gesture can select the same rows as an older gesture after a 3D edit.
-    st.session_state["selection_2d_event"] = st.session_state.get("selection_2d_event", 0) + 1
-
-
 visibility_revision = (show_reference, show_new, amps_only)
 chart_revision = joblib_hash((plot_revision, visibility_revision))
 event_2d = st.plotly_chart(
     fig_2d,
     width="stretch",
-    on_select=record_2d_selection,
-    key=f"umap_2d_plot_{chart_revision}_{st.session_state.get('selection_epoch', 0)}",
+    on_select=selection.record_2d_gesture,
+    key=f"umap_2d_plot_{chart_revision}_{selection.epoch}",
 )
 
-# Extract selected indices and persist in session_state so the 3D plot
-# can read them even after Streamlit reruns triggered by other widgets
 selected_points_2d = []
 if event_2d and hasattr(event_2d, "selection") and event_2d.selection:
     selected_points_2d = event_2d.selection.get("points", [])
 
-# Only a new gesture may change the selected rows. Streamlit can register an
-# empty chart state when selectedpoints changes its figure specification.
-selection_signature = (
-    dataset_revision, st.session_state.get("selection_epoch", 0),
-    st.session_state.get("selection_2d_event", 0),
+rows_2d = (
+    int(point["customdata"][0]) for point in selected_points_2d if point.get("customdata")
 )
-if st.session_state.get("last_2d_selection") != selection_signature:
-    st.session_state["last_2d_selection"] = selection_signature
-    visible_indices_2d = {
-        int(point["customdata"][0]) for point in selected_points_2d
-        if point.get("customdata") and 0 <= int(point["customdata"][0]) < len(df)
-        and visible_mask[int(point["customdata"][0])]
-    }
-    if visible_indices_2d:
-        coordinates = X_umap_2d[sorted(visible_indices_2d)]
-        x_min, y_min = coordinates.min(axis=0)
-        x_max, y_max = coordinates.max(axis=0)
-        st.session_state["selected_bbox"] = {
-            "x_min": round(float(x_min), 4),
-            "x_max": round(float(x_max), 4),
-            "y_min": round(float(y_min), 4),
-            "y_max": round(float(y_max), 4),
-        }
-    else:
-        st.session_state.pop("selected_bbox", None)
-    indices_2d = sorted(visible_indices_2d.union(index for index in active_selection if not visible_mask[index]))
-    if indices_2d != st.session_state.get("selected_indices", []):
-        st.session_state["selected_indices"] = indices_2d
-        st.session_state["selection_generation"] = st.session_state.get("selection_generation", 0) + 1
-        st.rerun()
+if selection.apply_2d(rows_2d, visible_mask, X_umap_2d):
+    st.rerun()
 
-# Read persisted selection (survives reruns from dimension switcher etc.)
-selected_indices = st.session_state.get("selected_indices", [])
-selected_bbox = st.session_state.get("selected_bbox", None)
-hidden_selected = [index for index in selected_indices if not visible_mask[index]]
+selected_indices = selection.rows
+selected_bbox = selection.bounds
+hidden_selected = selection.hidden_rows(visible_mask)
 n_visible_selected = len(selected_indices) - len(hidden_selected)
 projection_export = pd.concat([plot_df, meta.add_prefix("metadata.")], axis=1)
 for axis in range(sphere_dims):
@@ -532,9 +493,7 @@ with st.container():
                 st.success(f"Saved to {save_path}")
         with col_clear:
             if st.button("Clear Selection"):
-                st.session_state.pop("selected_indices", None)
-                st.session_state.pop("selected_bbox", None)
-                st.session_state["selection_epoch"] = st.session_state.get("selection_epoch", 0) + 1
+                selection.clear()
                 st.rerun()
 
     elif visible_mask.any() and select_mode in ["box", "lasso"]:
@@ -589,8 +548,7 @@ if selected_indices:
     globe_title += f" | {len(selected_indices)} selected peptides"
 globe_revision = joblib_hash((plot_revision, sphere_dims, sphere_layout, arguments_by_dimension[sphere_dims]))
 selection_revision = joblib_hash((
-    globe_revision, st.session_state.get("selection_epoch", 0),
-    st.session_state.get("selection_generation", 0), visibility_revision, filter_globe_selection,
+    globe_revision, *selection.revision, visibility_revision, filter_globe_selection,
 ))
 globe_payload = create_globe_scatter(
     sphere_df, title=globe_title, point_size=point_size,
@@ -603,15 +561,10 @@ globe_event = render_globe(globe_payload)
 globe_indices = parse_globe_selection(globe_event, revision=selection_revision, row_count=len(df))
 if globe_indices is not None:
     event_key = (globe_event["revision"], globe_event["event_id"])
-    if event_key != st.session_state.get("last_globe_event"):
-        st.session_state["last_globe_event"] = event_key
-        if globe_indices or globe_event.get("clear_all") is not True:
-            globe_indices = sorted(set(hidden_selected).union(index for index in globe_indices if visible_mask[index]))
-        if globe_indices != selected_indices:
-            st.session_state["selected_indices"] = globe_indices
-            st.session_state.pop("selected_bbox", None)
-            st.session_state["selection_generation"] = st.session_state.get("selection_generation", 0) + 1
-            st.rerun()
+    if selection.apply_globe(
+        globe_indices, visible_mask, event_key=event_key, clear_all=globe_event.get("clear_all") is True,
+    ):
+        st.rerun()
 
 # Show selected peptides table below the 3D plot if a selection is active
 if selected_indices:

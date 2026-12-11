@@ -170,6 +170,38 @@ class LinkedViewTests(unittest.TestCase):
         self.select_native([], "native-clear")
         self.assert_selection([])
 
+    def test_globe_gesture_clears_2d_bounds_only_when_selected_rows_change(self):
+        self.select_2d([1, 4])
+        bounds_caption = "Bounds of the latest 2D selection."
+        self.assertIn(bounds_caption, [item.value for item in self.app.caption])
+
+        self.select_native([1, 4], "same-rows")
+        self.assert_selection([1, 4])
+        self.assertIn(bounds_caption, [item.value for item in self.app.caption])
+        self.widget("button", "Save 2D Selection").click().run()
+        saved = next((self.root / "selections").glob("2d_selection_*.json"))
+        coordinates = (self.embeddings[:, :2] * 1.15)[[1, 4]]
+        x_min, y_min = coordinates.min(axis=0)
+        x_max, y_max = coordinates.max(axis=0)
+        self.assertEqual(json.loads(saved.read_text())["bbox"], {
+            "x_min": round(float(x_min), 4),
+            "x_max": round(float(x_max), 4),
+            "y_min": round(float(y_min), 4),
+            "y_max": round(float(y_max), 4),
+        })
+
+        self.select_native([1, 7], "changed-rows")
+        self.assert_selection([1, 7])
+        self.assertNotIn(bounds_caption, [item.value for item in self.app.caption])
+
+    def test_stale_persisted_rows_are_dropped_before_rendering(self):
+        self.select_2d([1, 4])
+        self.app.session_state["selected_indices"] = [-1, 1, 4, len(self.metadata)]
+        self.app.run()
+
+        self.assert_selection([1, 4])
+        self.assertNotIn("Bounds of the latest 2D selection.", [item.value for item in self.app.caption])
+
     def test_display_controls_keep_selection_and_describe_actual_projection(self):
         self.select_2d([1, 4])
         original_settings = self.projection_calls[-2:]
