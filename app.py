@@ -50,7 +50,6 @@ def overlay_projection(slot, data_key, reference, query, dimension, settings):
 # --- Page setup ---
 st.set_page_config(page_title="UMAP Peptide Embeddings", layout="wide")
 st.title("PepSpace - Embedding Visualization")
-st.sidebar.caption("Appearance: open ⋮ → Settings → Theme to choose Light, Dark, or System.")
 
 
 workflow = prepare_workflow(PROJECT_ROOT)
@@ -68,8 +67,82 @@ if not has_amp_labels:
     st.caption("Choose Label, Activity, or Dataset to color these points.")
 
 
-st.sidebar.header("UMAP Settings")
-sphere_dims = st.sidebar.selectbox(
+st.sidebar.header("Explore the plots")
+color_by = st.sidebar.selectbox(
+    "Color by", ["AMP status", "Label", "Activity", "Dataset"],
+    index=1 if not has_amp_labels and df["label"].ne("unknown").any() else 0,
+)
+if not has_confirmed_amps:
+    st.session_state["amps_only"] = False
+amps_only = st.sidebar.checkbox(
+    "AMPs only", key="amps_only", disabled=not has_confirmed_amps,
+    help="Show only peptides labeled AMP in both projections." if has_confirmed_amps
+    else "This dataset has no peptides labeled AMP.",
+)
+show_reference = show_new = True
+is_reference = df["role"].eq("Reference").to_numpy()
+if workflow.overlay:
+    is_holdout = workflow.mode == HOLDOUT
+    query_role = "Held-out" if is_holdout else "New data"
+    query_data = "Held-out data" if is_holdout else "New data"
+    show_reference = st.sidebar.checkbox("Show reference data", value=True)
+    show_new = st.sidebar.checkbox(f"Show {query_data.lower()}", value=True, key="show_query_data")
+
+visible_mask = np.ones(len(df), dtype=bool)
+if workflow.overlay:
+    visible_mask = np.where(is_reference, show_reference, show_new)
+if not visible_mask.any():
+    st.info("Both layers are hidden. Show a layer to view its points.")
+elif amps_only:
+    visible_mask &= confirmed_amp_mask
+    if not visible_mask.any():
+        st.info("No peptides labeled AMP are visible. Uncheck AMPs only or show another layer.")
+
+color_column = {"AMP status": "class_label", "Label": "label", "Activity": "activity", "Dataset": "dataset"}[color_by]
+if color_by == "AMP status":
+    color_map = {"AMP": "blue", "Non-AMP": "red", "Unlabeled": "#94a3b8"}
+else:
+    color_map = {value: px.colors.qualitative.Safe[index % len(px.colors.qualitative.Safe)]
+                 for index, value in enumerate(sorted(df[color_column].unique()))}
+
+with st.sidebar.expander("Display settings"):
+    sphere_layout = st.radio("Point layout", ["Inside globe", "Sphere surface"])
+    show_globe = st.checkbox("Show globe frame", value=True)
+    show_axes = st.checkbox("Show axes", value=True)
+    show_hover_labels = st.checkbox("Show hover labels", value=True)
+    point_size, opacity = 3, 1.
+    if not workflow.overlay:
+        point_size = st.slider("Point size", 1, 10, 3)
+        opacity = st.slider("Opacity", 0.1, 1.0, 0.7, 0.05)
+    numeric_columns = [column for column in numeric_metadata_columns(meta)
+                       if column not in ("source_row_index", "row_index", "AMP", "is_amp")]
+    bubble_column = st.selectbox("2D bubble size", [None] + numeric_columns,
+                                 format_func=lambda column: "Uniform" if column is None else column)
+    metadata_fields = st.multiselect(
+        "Metadata fields to display", list(meta.columns), disabled=not len(meta.columns),
+        help="Show source fields in 2D hover, globe details, and the selected-peptides table. Downloads include all fields.",
+    )
+
+if workflow.overlay:
+    with st.sidebar.expander("Reference style"):
+        st.caption("Applies to both plots.")
+        reference_size = st.slider("Reference point size", 1, 15, 2)
+        reference_opacity = st.slider("Reference opacity", 0.05, 1.0, .2, .05)
+        reference_color = (st.color_picker("Reference color", "#64748b")
+                           if st.checkbox("Use a custom reference color") else None)
+    with st.sidebar.expander(f"{query_role} style"):
+        st.caption("Applies to both plots.")
+        new_size = st.slider(f"{query_data} point size", 1, 15, 6, key="query_point_size")
+        new_opacity = st.slider(f"{query_data} opacity", 0.05, 1.0, 1., .05, key="query_opacity")
+        use_query_color = st.checkbox(f"Use a custom color for {query_data.lower()}", key="use_query_color")
+        new_color = (st.color_picker(f"{query_data} color", "#f59e0b", key="query_color")
+                     if use_query_color else None)
+    layer_sizes = np.where(is_reference, reference_size, new_size)
+    layer_opacities = np.where(is_reference, reference_opacity, new_opacity)
+    layer_colors = {"Reference": reference_color, "New": new_color, "Held-out": new_color}
+
+projection_settings = st.sidebar.expander("Projection settings")
+sphere_dims = projection_settings.selectbox(
     "Sphere Dimensions (3D plot)", [3, 4, 5, 6, 7, 8],
     help="The 2D plot uses its own UMAP fit. Outputs above 3D use PCA for the globe display.",
 )
@@ -82,13 +155,13 @@ if st.session_state.get("settings_context") != settings_context:
         initial_method = "UMAP" if workflow.overlay else initial_projection_method(
             results_dir, workflow.reference, veltri=workflow.full_veltri_reference)
     except ValueError as error:
-        st.sidebar.warning(f"{error} Using UMAP.")
+        projection_settings.warning(f"{error} Using UMAP.")
         initial_method = "UMAP"
     st.session_state["setting_method"] = initial_method
     st.session_state["manual_settings"] = {}
     st.session_state["settings_context"] = settings_context
 
-method = st.sidebar.radio("Projection Type", ["UMAP"] if workflow.overlay else ["UMAP", "densMAP"], key="setting_method")
+method = projection_settings.radio("Projection Type", ["UMAP"] if workflow.overlay else ["UMAP", "densMAP"], key="setting_method")
 study_settings, sources = {}, {}
 for dimension in (2, sphere_dims):
     try:
@@ -97,7 +170,7 @@ for dimension in (2, sphere_dims):
             veltri=workflow.full_veltri_reference, fingerprint=fit_fingerprint)
         study_settings[dimension] = projection_defaults(fit_count, best)
     except ValueError as error:
-        st.sidebar.warning(f"{dimension}D: {error} Using built-in {method} settings.")
+        projection_settings.warning(f"{dimension}D: {error} Using built-in {method} settings.")
         study_settings[dimension] = projection_defaults(fit_count, {"method": method})
         sources[dimension] = "Untuned defaults"
 
@@ -110,9 +183,9 @@ if st.session_state.get("settings_form_context") != form_context:
             st.session_state[f"setting_{name}"] = value
     st.session_state["settings_form_context"] = form_context
 
-st.sidebar.caption(f"Controls show the {sphere_dims}D settings. Apply edits to use the same values for both fits.")
+projection_settings.caption(f"Controls show the {sphere_dims}D settings. Apply edits to use the same values for both fits.")
 
-with st.sidebar.form("projection_settings"):
+with projection_settings.form("projection_settings"):
     n_neighbors_input = st.number_input(
         "n_neighbors", min_value=2, max_value=max_neighbors, step=1,
         key="setting_n_neighbors",
@@ -139,7 +212,7 @@ with st.sidebar.form("projection_settings"):
         )
 
 if method in manual:
-    if st.sidebar.button("Use study settings"):
+    if projection_settings.button("Use study settings"):
         del manual[method]
         st.session_state.pop("settings_form_context", None)
         st.rerun()
@@ -149,84 +222,14 @@ st.session_state["applied_settings"] = study_settings[sphere_dims]
 arguments_by_dimension = {dim: make_projection_arguments(settings) for dim, settings in study_settings.items()}
 for dimension, source in sources.items():
     parameters = arguments_by_dimension[dimension]
-    st.sidebar.caption(f"{dimension}D · {source} · n_neighbors={parameters['n_neighbors']}, min_dist={parameters['min_dist']:.8g}")
-
-st.sidebar.header("3D Visualization")
-sphere_layout = st.sidebar.radio("Point layout", ["Inside globe", "Sphere surface"])
-show_globe = st.sidebar.checkbox("Show globe frame", value=True)
-show_axes = st.sidebar.checkbox("Show axes", value=True)
-show_hover_labels = st.sidebar.checkbox("Show hover labels", value=True)
-point_size, opacity = 3, 1.
-if not workflow.overlay:
-    point_size = st.sidebar.slider("Point size", 1, 10, 3)
-    opacity = st.sidebar.slider("Opacity", 0.1, 1.0, 0.7, 0.05)
-
-st.sidebar.header("Region Selection (2D)")
-select_mode = st.sidebar.radio(
-    "Selection Mode", ["box", "lasso", "pan"],
-    help="Select peptides across both views. Enable Filter globe to selection to restrict the globe to selected rows.",
-)
-calculate_quality = st.sidebar.checkbox(
+    projection_settings.caption(f"{dimension}D · {source} · n_neighbors={parameters['n_neighbors']}, min_dist={parameters['min_dist']:.8g}")
+projection_settings.caption("Unchanged projections are reused across app restarts. New settings require a full fit.")
+calculate_quality = projection_settings.checkbox(
     "Calculate exact quality scores", value=False,
     help="Full-data trustworthiness is expensive on its first calculation. Scores are cached; this does not change the embeddings.",
 )
-st.sidebar.caption("Unchanged projections are reused across app restarts. New settings require a full fit.")
+st.sidebar.caption("Appearance: open ⋮ → Settings → Theme to choose Light, Dark, or System.")
 
-st.sidebar.header("Layers and labels")
-if not has_confirmed_amps:
-    st.session_state["amps_only"] = False
-amps_only = st.sidebar.checkbox(
-    "AMPs only", key="amps_only", disabled=not has_confirmed_amps,
-    help="Show only peptides labeled AMP in both projections." if has_confirmed_amps
-    else "This dataset has no peptides labeled AMP.",
-)
-show_reference = show_new = True
-is_reference = df["role"].eq("Reference").to_numpy()
-if workflow.overlay:
-    st.sidebar.caption("Layer styles apply to both plots.")
-    query_role = "Held-out" if workflow.mode == HOLDOUT else "New data"
-    with st.sidebar.expander("Reference layer", expanded=True):
-        show_reference = st.checkbox("Show reference data", value=True)
-        reference_size = st.slider("Reference point size", 1, 15, 2)
-        reference_opacity = st.slider("Reference opacity", 0.05, 1.0, .2, .05)
-        reference_color = (st.color_picker("Reference color", "#64748b")
-                           if st.checkbox("Use a custom reference color") else None)
-    with st.sidebar.expander(f"{query_role} layer", expanded=True):
-        show_new = st.checkbox("Show new data", value=True)
-        new_size = st.slider("New data point size", 1, 15, 6)
-        new_opacity = st.slider("New data opacity", 0.05, 1.0, 1., .05)
-        new_color = (st.color_picker("New data color", "#f59e0b")
-                     if st.checkbox("Use a custom color for new data") else None)
-    layer_sizes = np.where(is_reference, reference_size, new_size)
-    layer_opacities = np.where(is_reference, reference_opacity, new_opacity)
-    layer_colors = {"Reference": reference_color, "New": new_color, "Held-out": new_color}
-filter_globe_selection = st.sidebar.checkbox("Filter globe to selection", value=not workflow.overlay,
-                                             key=f"filter_globe_{workflow.overlay}")
-visible_mask = np.ones(len(df), dtype=bool)
-if workflow.overlay:
-    visible_mask = np.where(is_reference, show_reference, show_new)
-if not visible_mask.any():
-    st.info("Both layers are hidden. Show a layer to view its points.")
-elif amps_only:
-    visible_mask &= confirmed_amp_mask
-    if not visible_mask.any():
-        st.info("No peptides labeled AMP are visible. Uncheck AMPs only or show another layer.")
-color_by = st.sidebar.selectbox("Color by", ["AMP status", "Label", "Activity", "Dataset"],
-                                index=1 if not has_amp_labels and df["label"].ne("unknown").any() else 0)
-color_column = {"AMP status": "class_label", "Label": "label", "Activity": "activity", "Dataset": "dataset"}[color_by]
-if color_by == "AMP status":
-    color_map = {"AMP": "blue", "Non-AMP": "red", "Unlabeled": "#94a3b8"}
-else:
-    color_map = {value: px.colors.qualitative.Safe[index % len(px.colors.qualitative.Safe)]
-                 for index, value in enumerate(sorted(df[color_column].unique()))}
-numeric_columns = [column for column in numeric_metadata_columns(meta)
-                   if column not in ("source_row_index", "row_index", "AMP", "is_amp")]
-bubble_column = st.sidebar.selectbox("2D bubble size", [None] + numeric_columns,
-                                     format_func=lambda column: "Uniform" if column is None else column)
-metadata_fields = st.sidebar.multiselect(
-    "Metadata fields to display", list(meta.columns), disabled=not len(meta.columns),
-    help="Show source fields in 2D hover, globe details, and the selected-peptides table. Downloads include all fields.",
-)
 
 try:
     if workflow.overlay:
@@ -282,7 +285,6 @@ export_context = {
                           for key, value in display_transform.items()} if display_transform else None,
     "visible_layers": {"reference": show_reference, "new": show_new},
     "amps_only": amps_only,
-    "filter_globe_to_selection": filter_globe_selection,
 }
 
 st.subheader("Projection timings")
@@ -343,12 +345,20 @@ if calculate_quality:
         "k": evaluation_neighbors(quality_count), "scores": {"2d": trust_2d, "nd": trust_nd, "display_3d": trust_display},
     }
 else:
-    st.caption("Enable 'Calculate exact quality scores' in the sidebar to evaluate neighborhood preservation.")
+    st.caption("To evaluate neighborhood preservation, open Projection settings in the sidebar and enable Calculate exact quality scores.")
 
 
 # 2D PLOT — always rendered, acts as the selection tool
 st.subheader("2D Projection — Selection Tool")
-st.caption("Select peptides to inspect and export. Filter globe to selection restricts the globe to selected rows; selection stays active across 3D–8D.")
+st.caption("Drag a box or lasso to select peptides. Turn on the globe filter to show only selected peptides on the globe.")
+selection_mode_column, globe_filter_column = st.columns([3, 2], vertical_alignment="bottom")
+select_mode = selection_mode_column.radio(
+    "Selection Mode", ["box", "lasso", "pan"], format_func=str.capitalize, horizontal=True,
+)
+filter_globe_selection = globe_filter_column.checkbox(
+    "Filter globe to selection", value=not workflow.overlay, key=f"filter_globe_{workflow.overlay}",
+)
+export_context["filter_globe_to_selection"] = filter_globe_selection
 
 plot_df = df.assign(UMAP1=X_umap_2d[:, 0], UMAP2=X_umap_2d[:, 1], peptide_id=df["id"])
 hover_fields = ["peptide_id", "sequence", "class_label", "activity", "dataset", "role", "source_row_index", "structure_id"]
@@ -495,10 +505,6 @@ with st.container():
             if st.button("Clear Selection"):
                 selection.clear()
                 st.rerun()
-
-    elif visible_mask.any() and select_mode in ["box", "lasso"]:
-        st.info("Draw a region on the 2D plot above to select peptides.")
-
 
 
 # 3D SPHERE PLOT — always rendered, highlights whatever is selected in 2D

@@ -127,6 +127,32 @@ class OverlayUITests(unittest.TestCase):
         if manifest:
             self.widget("button", "Project dataset").click().run()
 
+    def test_exploration_controls_precede_collapsed_settings_and_selection_sits_above_plot(self):
+        self.assertTrue(self.widget("checkbox", "Filter globe to selection").value)
+        self.widget("selectbox", "Choose workflow").set_value("Holdout demo").run()
+        self.assert_ok()
+
+        collapsed_panels = ["Display settings", "Reference style", "Held-out style", "Projection settings"]
+        expected_order = [
+            "Choose workflow", "Color by", "AMPs only", "Show reference data", "Show held-out data",
+            *collapsed_panels,
+        ]
+        sidebar_labels = [getattr(element, "label", None) for element in self.app.sidebar.children.values()]
+        self.assertEqual([label for label in sidebar_labels if label in expected_order], expected_order)
+        panels = {panel.label: panel for panel in self.app.sidebar.get("expander")}
+        for label in collapsed_panels:
+            self.assertFalse(panels[label].proto.expanded, label)
+
+        selection_mode = self.widget("radio", "Selection Mode")
+        globe_filter = self.widget("checkbox", "Filter globe to selection")
+        projection = next(heading for heading in self.app.main.subheader if heading.value.startswith("2D Projection"))
+        chart = self.app.main.get("plotly_chart")[0]
+        main = list(self.app.main)
+        self.assertLess(main.index(projection), main.index(selection_mode))
+        self.assertLess(main.index(selection_mode), main.index(globe_filter))
+        self.assertLess(main.index(globe_filter), main.index(chart))
+        self.assertFalse(globe_filter.value)
+
     def test_holdout_layers_preserve_coordinates_and_selection_when_hidden(self):
         self.widget("selectbox", "Choose workflow").set_value("Holdout demo").run()
         self.widget("number_input", "Held-out peptides").set_value(3).run()
@@ -145,12 +171,12 @@ class OverlayUITests(unittest.TestCase):
         for trace in self.figures[-1].data:
             for row, x, y in zip(trace.customdata, trace.x, trace.y):
                 self.assertEqual((x, y), original_xy[int(row[0])])
-        self.widget("checkbox", "Show new data").uncheck().run()
+        self.widget("checkbox", "Show held-out data").uncheck().run()
         self.assert_ok()
         self.assertEqual(self.app.session_state["selected_indices"], [10])
         self.assertFalse(any(row["visible"] for row in self.payloads[-1]["metadata"]))
         self.widget("checkbox", "Show reference data").check().run()
-        self.widget("checkbox", "Show new data").check().run()
+        self.widget("checkbox", "Show held-out data").check().run()
         np.testing.assert_array_equal(self.payloads[-1]["points"], original)
         self.widget("selectbox", "Sphere Dimensions (3D plot)").set_value(8).run()
         self.assert_ok()
