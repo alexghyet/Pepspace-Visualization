@@ -13,6 +13,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .ipynb_checkpoints/
+/selections/
 
 # Test reports and package builds
 .coverage
@@ -25,6 +26,8 @@ dist/
 
 # Local logs and editor state
 *.log
+*.code-workspace
+/optuna_results/backups/
 .vscode/
 .idea/
 .DS_Store

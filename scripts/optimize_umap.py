@@ -19,10 +19,10 @@ import optuna
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils.dataset import validate_embeddings
-from utils.embedding_runtime import QUALITY_METRIC, evaluate_trustworthiness, evaluation_neighbors
-from utils.project_paths import EMBEDDINGS_PATH, MANIFEST_PATH
-from utils.projection_settings import (
+from pepspace.datasets.dataset import validate_embeddings
+from pepspace.projections.runtime import QUALITY_METRIC, evaluate_trustworthiness, evaluation_neighbors
+from pepspace.paths import EMBEDDINGS_PATH, MANIFEST_PATH
+from pepspace.projections.settings import (
     DEFAULT_METRIC, DEFAULT_SEED, QUALITY_OUTPUT_METRIC, STUDY_DIMENSIONS, STUDY_LIBRARY_NAMES,
     STUDY_METHODS, STUDY_SCHEMA_VERSION, embedding_fingerprint, study_fit_arguments, study_method,
     study_path, study_search_space, validate_study_record,

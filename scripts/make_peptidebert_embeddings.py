@@ -13,9 +13,9 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 
-from utils.project_paths import EMBEDDING_DIRECTORY, VELTRI_PATH
+from pepspace.paths import EMBEDDING_DIRECTORY, VELTRI_PATH
 
-from utils.peptidebert import (
+from pepspace.datasets.peptidebert import (
     sha256, load_encoder, embed_sequences,
 )
 
@@ -45,7 +45,7 @@ def main():
     import pandas as pd
     import torch
     import yaml
-    from utils.dataset import parse_amp_labels
+    from pepspace.datasets.dataset import parse_amp_labels
 
     config = yaml.safe_load(config_path.read_text())
     frame = pd.read_csv(args.csv)

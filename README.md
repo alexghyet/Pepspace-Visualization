@@ -103,7 +103,7 @@ If your installed dependencies are in `.venv-x64`, run this in PowerShell:
 
 The camera menu offers **Front (XY)**, **Side (YZ)**, and **Top (XZ)** views. Moving or spinning the camera changes the menu to **Custom view**; Reset returns to Front. Presets change only the camera, leaving projections, selections, and exports intact. **Show axes** enables neutral axis lines and X/Y/Z annotations that follow camera rotation. **Show hover labels** enables a compact label beside the pointer; the full peptide details remain below the plot.
 
-For a 3D UMAP/densMAP result, the axis descriptions name that result's three components. Outputs with 4–8 dimensions already use deterministic PCA inside `utils/sphere_projection.py` for display, so their descriptions read **Display PC 1–3**. The 2D and 3D UMAP/densMAP outputs are displayed without PCA. These are centered/scaled display coordinates rather than direct biological measurements.
+For a 3D UMAP/densMAP result, the axis descriptions name that result's three components. Outputs with 4–8 dimensions already use deterministic PCA inside `pepspace/projections/sphere.py` for display, so their descriptions read **Display PC 1–3**. The 2D and 3D UMAP/densMAP outputs are displayed without PCA. These are centered/scaled display coordinates rather than direct biological measurements.
 
 The default **Inside globe** view centers the 3D UMAP coordinates and applies one uniform scale so that the points fit inside a complete wireframe globe. Translation and uniform scaling preserve all relative distances, angles, and nearest neighbors in the 3D UMAP result. They do not undo information lost by UMAP when reducing the original embeddings.
 
@@ -125,7 +125,7 @@ Open the app's top-right **⋮ → Settings → Choose app theme** selector and 
 
 The app fits 2D for selection and the chosen 3D–8D projection for the globe. In automatic mode each fit resolves settings for its own dimension, the selected method, and the fingerprint of the exact validated fit matrix. Changing the globe dimension loads settings for that dimension and reuses the 2D fit. The sidebar identifies the settings source for each fit.
 
-* A matching study takes priority. With the full bundled Veltri reference, a historical parameter file with a matching embedding shape, method, and dimension can supply an unverified preset. Older 5D–7D presets without shape metadata are available as explicit overrides. Other unmatched fits use built-in settings.
+* A matching study takes priority. For the full bundled Veltri reference, the November 24, 2026 presets supply 2D UMAP and 3D/4D densMAP settings when the method and embedding shape match. These presets predate fingerprinted studies and record trustworthiness using Euclidean input distances. Live app scores use cosine input distances. Other unmatched fits use built-in settings.
 * The controls show values for the current globe dimension. **Apply projection settings** uses the edited values for both fits and keeps the override when the globe dimension changes. **Use study settings** restores automatic resolution.
 * Projection results are saved in `.cache/projections/` and reused for matching embedding contents, parameters, and scientific-library versions, including after restarting the app.
 * Display changes and selections reuse the cached fits. Fits use a fixed random seed and all fit rows. The first unseen configuration takes time for UMAP/Numba startup and fitting.
@@ -173,14 +173,14 @@ Trustworthiness penalizes points that appear among the nearest neighbors in the 
 The main app loads PeptideBERT v2.0 solubility embeddings for Veltri by default (3,556 peptides, 256 dimensions). The files are:
 
 ```text
-embeddings/veltri_peptidebert_sol_v2/veltri_embeddings.npy
-embeddings/veltri_peptidebert_sol_v2/veltri_metadata.csv
+data/embeddings/veltri_peptidebert_sol_v2/veltri_embeddings.npy
+data/embeddings/veltri_peptidebert_sol_v2/veltri_metadata.csv
 ```
 
 It can also read the raw Veltri CSV from:
 
 ```text
-data/veltri/all_veltri.csv
+data/raw/veltri/all_veltri.csv
 ```
 
 If the default embedding files are not present, restore them before using the default dataset, generate them with the scripts in `scripts/`, or upload custom files through the sidebar.
@@ -309,7 +309,7 @@ standard UMAP. **Download all projected rows (.csv)** exports reference and quer
 coordinates with their identities, independently of current visibility. Selection
 JSON exports also include the split, embedding provenance, and display transform.
 
-The 3D component includes vendored browser dependencies: ScatterGL 0.0.13 and Three.js 0.125.2 in `utils/globe_frontend/vendor/`, with their upstream licenses in `SCATTER_GL_LICENSE` and `THREE_LICENSE`. They are served locally; running the app requires no CDN connection or npm installation.
+The 3D component includes vendored browser dependencies: ScatterGL 0.0.13 and Three.js 0.125.2 in `pepspace/components/globe/frontend/vendor/`, with their upstream licenses in `SCATTER_GL_LICENSE` and `THREE_LICENSE`. They are served locally; running the app requires no CDN connection or npm installation.
 
 Both selection JSON exports include every selected peptide, including rows hidden by a layer or AMP filter. They record selected IDs and row indices, visible and hidden counts, hidden row indices, and active visibility filters. Schema version 2 provenance includes dataset and fit-matrix fingerprints, source paths, embedding shape and dtype, scientific-library versions, and the settings and source for each fit. When calculated, quality scores include the evaluation scope, row count, metrics, and neighborhood size. Globe exports contain both the displayed coordinates and the original n-dimensional coordinates for selected rows. Keep the original embedding and metadata files in their original row order alongside an export to reproduce a run.
 
@@ -317,33 +317,37 @@ Both selection JSON exports include every selected peptide, including rows hidde
 
 ```text
 Pepspace-Visualization/
-  app.py                         Main Streamlit visualization app
-  requirements.txt               Python dependencies
+  app.py                         Streamlit entry point
   README.md                      Project documentation
-  .streamlit/config.toml          Switchable native light/dark palettes
   LICENSE                        Project license
-
-  data/veltri/                   Raw Veltri dataset
-  embeddings/                    Precomputed embeddings and metadata
-  scripts/                       Data preparation, embedding, and optimization scripts
-  utils/project_paths.py         Shared PeptideBERT and Veltri default paths
-  utils/peptidebert.py           Shared checkpoint loading and sequence inference
-  utils/workflow.py              Dataset identity, provenance, and holdout splits
-  utils/workflow_ui.py           Uploads and workflow controls
-  utils/reference_projection.py  Fitted UMAP reducers and reference display transforms
-  utils/local_projections.py     Browser projection snapshots and provenance
-  utils/local_projections_frontend/  Browser storage and reopen controls
-  utils/structure_view.py        Optional PDB alpha-carbon viewer
-  utils/dataset.py               Input validation, labels, and stable source row identities
-  utils/projection_settings.py   Shared reproducible app and CLI settings
-  utils/embedding_runtime.py     Exact persistent projection and quality caches
-  utils/sphere_projection.py     Geometry-preserving display transformations
-  utils/globe_view.py            Python-to-ScatterGL data and selection bridge
-  utils/globe_frontend/          Native renderer, level grid/camera geometry, local assets
-  optuna_results/                Projection studies and historical parameters
-  tests/                         Geometry, caching, and selection checks
-  .cache/                        Generated local caches (ignored)
+  requirements.txt               Python dependencies
+  .gitignore                     Local artifacts and generated outputs
+  .streamlit/config.toml          Light and dark themes
+  pepspace/
+    paths.py                     Default dataset and example paths
+    datasets/                    Validation, uploads, PeptideBERT, and holdout workflows
+    projections/                 Fitting, study settings, caching, and display geometry
+    ui/                          Workflow and plot controls, 2D scatter, selection, exports, and structure inspector
+    components/
+      globe/                     Python bridge, renderer, geometry, and vendored assets
+      local_projections/         Python bridge and browser storage for saved maps
+  data/
+    raw/veltri/                  Source Veltri metadata
+    embeddings/                  Bundled Veltri matrix, metadata, and manifest
+    examples/                    Example embeddings for uploads
+  optuna_results/
+    2d_params.json               November 24, 2026 UMAP preset
+    3d_params.json               November 24, 2026 densMAP preset
+    4d_params.json               November 24, 2026 densMAP preset
+    studies/                     Fingerprinted study records as they are generated
+  scripts/                       Data preparation, precomputation, and optimization
+  tests/                         Dataset, projection, UI, and component regression tests
+  docs/figures/                  Presentation diagrams
+  selections/                    Generated selection exports (ignored)
+  .cache/                        Local checkpoints and projection caches (ignored)
 ```
+
+See the [methodology slide](docs/figures/methodology_slide.html) and [pipeline figure](docs/figures/pipeline_figure.html) for an overview of the two views and projection settings.
 
 ## Scripts
 
@@ -365,11 +369,11 @@ under `.cache/peptidebert/v2.0/` (ignored by Git).
 For the downloaded solubility checkpoint:
 
 ```powershell
-.\.venv-x64\Scripts\python.exe scripts/make_peptidebert_embeddings.py --checkpoint .cache/peptidebert/v2.0/sol/model.pt --output-dir embeddings/veltri_peptidebert_sol_v2 --device cpu --batch-size 16
+.\.venv-x64\Scripts\python.exe scripts/make_peptidebert_embeddings.py --checkpoint .cache/peptidebert/v2.0/sol/model.pt --output-dir data/embeddings/veltri_peptidebert_sol_v2 --device cpu --batch-size 16
 ```
 
 This writes `veltri_embeddings.npy`, `veltri_metadata.csv`, and `manifest.json`
-under `embeddings/veltri_peptidebert_sol_v2/`, the same paths loaded by the app,
+under `data/embeddings/veltri_peptidebert_sol_v2/`, the same paths loaded by the app,
 projection precomputation, and optimization scripts by default. Existing outputs
 are never overwritten; choose a new `--output-dir` to regenerate. Use
 `--batch-size` to control memory use.
@@ -402,9 +406,7 @@ Useful scripts in this repository:
 scripts/make_peptidebert_embeddings.py Generate Veltri embeddings with PeptideBERT
 scripts/optimize_umap.py             Run independent UMAP and densMAP parameter studies
 scripts/precompute_projections.py    Prepare the app's persistent projection cache
-scripts/veltri_dataset.py            Prepare Veltri dataset inputs
-scripts/make_fake_csv.py             Create synthetic embeddings and metadata
-scripts/make_real_csv.py             Export the legacy solubility dataset to CSV
+scripts/download_veltri.py          Download the source Veltri dataset
 ```
 
 ## Tests
@@ -418,8 +420,8 @@ python -m unittest discover -s tests -v
 An optional frontend geometry check uses Node's built-in assertion library:
 
 ```bash
-node tests/test_globe_geometry.cjs
-node tests/test_globe_layers.cjs
+node tests/components/test_globe_geometry.cjs
+node tests/components/test_globe_layers.cjs
 ```
 
 Node is not needed to run the app.

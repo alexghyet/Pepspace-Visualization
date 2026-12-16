@@ -9,10 +9,10 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils.embedding_runtime import QUALITY_METRIC, evaluation_neighbors, get_trustworthiness, get_umap_projection
-from utils.dataset import validate_embeddings
-from utils.project_paths import EMBEDDINGS_PATH
-from utils.projection_settings import (
+from pepspace.projections.runtime import QUALITY_METRIC, evaluation_neighbors, get_trustworthiness, get_umap_projection
+from pepspace.datasets.dataset import validate_embeddings
+from pepspace.paths import EMBEDDINGS_PATH
+from pepspace.projections.settings import (
     embedding_fingerprint, initial_projection_method, load_optuna_parameters,
     load_study_parameters, projection_arguments, projection_defaults,
 )
