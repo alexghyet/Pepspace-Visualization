@@ -1,6 +1,9 @@
 """Keep one selection of dataset rows across both plots and exports."""
 
 
+SELECTION_DRAG_MODES = {"box": "select", "lasso": "lasso", "pan": "pan"}
+
+
 class LinkedSelection:
     def __init__(self, state, *, dataset_revision, plot_revision, row_count=None):
         self._state = state
@@ -85,6 +88,16 @@ class LinkedSelection:
         self._state.pop("selected_indices", None)
         self._state.pop("selected_bbox", None)
         self._state["selection_epoch"] = self.epoch + 1
+
+    def restore(self, rows, bounds):
+        """Restore a saved selection before processing fresh chart gestures."""
+        self.clear()
+        self._replace_rows(rows)
+        if bounds is not None:
+            self._state["selected_bbox"] = bounds
+        self._state["last_2d_selection"] = (
+            self._dataset_revision, self.epoch, self._state.get("selection_2d_event", 0),
+        )
 
     @staticmethod
     def _visible_rows(rows, visible):

@@ -33,6 +33,7 @@ let hoveredIndex = null;
 let pointerPosition = {x: 0, y: 0};
 let overlayRevision = "";
 const adaptedPolylineVisualizers = new WeakSet();
+const adaptedPointMaterials = new WeakSet();
 const eventSession = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function send(type, data) {
@@ -240,6 +241,39 @@ function installPinnedPointSizing(viewer) {
   };
 }
 
+function applyPinnedPointShapes(visualizer, geometry) {
+  let shapes = geometry.getAttribute("peptideDiamond");
+  if (shapes && adaptedPointMaterials.has(visualizer.renderMaterial)) return;
+  // ScatterGL can recreate both materials while keeping the same geometry.
+  if (!shapes) {
+    shapes = new THREE.BufferAttribute(new Float32Array(geometry.getAttribute("position").count), 1);
+    geometry.setAttribute("peptideDiamond", shapes);
+  }
+  displayedMetadata.forEach((peptide, index) => {
+    shapes.setX(index, peptide.point_symbol === "diamond" ? 1 : 0);
+  });
+  shapes.needsUpdate = true;
+
+  // Use the same mask for visible pixels and for ScatterGL's point ID pass.
+  for (const material of [visualizer.renderMaterial, visualizer.pickingMaterial]) {
+    if (adaptedPointMaterials.has(material)) continue;
+    const circle = "bool inside = point_in_unit_circle(gl_PointCoord);";
+    const main = "void main() {";
+    if (!material.vertexShader.includes(main) || !material.fragmentShader.includes(circle)) {
+      throw new Error("The bundled ScatterGL version does not support per-point shapes.");
+    }
+    material.vertexShader = `attribute float peptideDiamond;\nvarying float vPeptideDiamond;\n${material.vertexShader}`
+      .replace(main, `${main}\n      vPeptideDiamond = peptideDiamond;`);
+    material.fragmentShader = `varying float vPeptideDiamond;\n${material.fragmentShader}`.replace(circle, `
+      vec2 center = abs(gl_PointCoord - vec2(0.5));
+      bool inside = vPeptideDiamond > 0.5
+        ? center.x + center.y < 0.5
+        : point_in_unit_circle(gl_PointCoord);`);
+    material.needsUpdate = true;
+    adaptedPointMaterials.add(material);
+  }
+}
+
 function applyPinnedLibraryStyles() {
   if (!scatter || !scatter.styles || !scatter.styles.point) {
     throw new Error("The bundled ScatterGL version does not support the style adapter.");
@@ -262,12 +296,14 @@ function applyPinnedLibraryStyles() {
     axes.material.opacity = 0.65;
     axes.material.transparent = true;
   }
-  const geometry = scatter.pointVisualizer && scatter.pointVisualizer.points && scatter.pointVisualizer.points.geometry;
   if (renderMode === "points") {
+    const visualizer = scatter.pointVisualizer;
+    const geometry = visualizer && visualizer.points && visualizer.points.geometry;
     if (!geometry || typeof geometry.setDrawRange !== "function") {
       throw new Error("The bundled ScatterGL version does not support the frame adapter.");
     }
     geometry.setDrawRange(0, displayedMetadata.length);
+    applyPinnedPointShapes(visualizer, geometry);
   }
   const polylines = scatter.polylineVisualizer;
   if (polylines && !adaptedPolylineVisualizers.has(polylines)) {

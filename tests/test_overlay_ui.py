@@ -168,7 +168,9 @@ class OverlayUITests(unittest.TestCase):
         self.assert_ok()
         np.testing.assert_array_equal(self.payloads[-1]["points"], original)
         self.assertEqual(sum(record["visible"] for record in self.payloads[-1]["metadata"]), 3)
+        self.assertTrue(all(record["point_symbol"] == "circle" for record in self.payloads[-1]["metadata"]))
         for trace in self.figures[-1].data:
+            self.assertEqual(trace.marker.symbol, "diamond")
             for row, x, y in zip(trace.customdata, trace.x, trace.y):
                 self.assertEqual((x, y), original_xy[int(row[0])])
         self.widget("checkbox", "Show held-out data").uncheck().run()
@@ -187,12 +189,21 @@ class OverlayUITests(unittest.TestCase):
             self.assertEqual(settings["method"], "UMAP")
 
     def test_single_embedding_upload_uses_reference_fit_and_activity_in_both_views(self):
+        self.widget("checkbox", "AMPs only").check().run()
         self.add_embedding_uploads()
         self.assert_ok()
         self.assertEqual(len(self.payloads[-1]["points"]), 13)
         new = self.payloads[-1]["metadata"][-1]
         self.assertEqual((new["id"], new["role"], new["source_row_index"]), ("same", "New", 0))
         self.assertIsNone(new["is_amp"])
+        self.assertTrue(new["visible"])
+        self.assertFalse(self.widget("checkbox", "AMPs only").value)
+        self.assertEqual(self.widget("selectbox", "Color by").value, "Highlight upload")
+        new_trace = next(trace for trace in self.figures[-1].data if trace.name == "New data")
+        self.assertEqual((new_trace.marker.color, new_trace.marker.symbol), ("#a855f7", "diamond"))
+        self.assertEqual((new["color"], new["point_symbol"]), ("#a855f7", "diamond"))
+        self.assertTrue(all(row["point_symbol"] == "circle" and row["color"] != new["color"]
+                            for row in self.payloads[-1]["metadata"][:-1]))
         self.widget("selectbox", "Color by").set_value("Activity").run()
         self.widget("selectbox", "2D bubble size").set_value("amount").run()
         self.assert_ok()
@@ -558,7 +569,14 @@ class OverlayUITests(unittest.TestCase):
         self.assertIsNone(self.widget("selectbox", "Sequence column").value)
         self.assertEqual(len(self.projections), before)
         self.widget("button", "Project dataset").click().run()
-        self.assertEqual(self.widget("selectbox", "Color by").value, "Label")
+        self.assert_ok()
+        self.assertEqual(self.widget("selectbox", "Color by").value, "Highlight upload")
+        traces = self.figures[-1].data
+        self.assertEqual([trace.name for trace in traces if trace.showlegend], ["Uploaded data"])
+        self.assertTrue(all(trace.marker.color == "#a855f7" and trace.marker.symbol == "diamond" for trace in traces))
+        self.assertTrue(all(row["color"] == "#a855f7" and row["point_symbol"] == "diamond"
+                            for row in self.payloads[-1]["metadata"]))
+        self.widget("selectbox", "Color by").set_value("Label").run()
         self.assert_ok()
         np.testing.assert_array_equal(self.projections[-1][0], table[dimensions].to_numpy(dtype=np.float32))
         self.assertEqual([row["id"] for row in self.payloads[-1]["metadata"]], table.specimen_no.astype(str).tolist())
@@ -570,6 +588,7 @@ class OverlayUITests(unittest.TestCase):
         self.widget("button", "Project dataset").click().run()
         self.assert_ok()
         self.assertEqual(self.projections[-1][0].shape, (len(table), 7))
+        self.assertEqual(self.widget("selectbox", "Color by").value, "Highlight upload")
 
     def test_npz_with_shuffled_tsv_matches_distinct_keys_and_blocks_ambiguous_ids(self):
         ids = ["0004", "0002", "0001", "0003"]

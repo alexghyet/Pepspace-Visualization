@@ -9,7 +9,7 @@ PepSpace is an interactive Streamlit application for exploring bioactive peptide
 * Hover inspection for peptide IDs, sequences, and labels
 * Upload existing embeddings as NPY, NPZ, CSV, TSV, or Parquet and optionally match metadata by row order or identifier
 * Upload peptide sequences and generate compatible PeptideBERT embeddings on CPU
-* Place new peptides in a saved Veltri UMAP map with independent reference/new layer visibility
+* Place new peptides in a fitted Veltri reference map with independent reference/new layer visibility
 * Reproducible holdout demos on Veltri or uploaded data, with reference-only fitting
 * Activity/dataset coloring, optional numeric bubble sizes in 2D, and an uploaded PDB inspector
 * Metadata source switching between processed Veltri metadata and raw Veltri CSV
@@ -128,7 +128,7 @@ The app fits 2D for selection and the chosen 3D–8D projection for the globe. I
 * A matching study takes priority. With the full bundled Veltri reference, a historical parameter file with a matching embedding shape, method, and dimension can supply an unverified preset. Older 5D–7D presets without shape metadata are available as explicit overrides. Other unmatched fits use built-in settings.
 * The controls show values for the current globe dimension. **Apply projection settings** uses the edited values for both fits and keeps the override when the globe dimension changes. **Use study settings** restores automatic resolution.
 * Projection results are saved in `.cache/projections/` and reused for matching embedding contents, parameters, and scientific-library versions, including after restarting the app.
-* Display changes and selections reuse the saved projections. Fits use a fixed random seed and all fit rows. The first unseen configuration takes time for UMAP/Numba startup and fitting.
+* Display changes and selections reuse the cached fits. Fits use a fixed random seed and all fit rows. The first unseen configuration takes time for UMAP/Numba startup and fitting.
 
 Precompute the default projections before opening the app:
 
@@ -144,7 +144,23 @@ python scripts/precompute_projections.py --dimensions 5
 python scripts/precompute_projections.py --method densMAP --dimensions 5
 ```
 
-The script uses the app's cache and resolves the two fits independently. Pass `--embeddings path/to/embeddings.npy` for a custom matrix. To apply one explicit override to both fits, pass `--params path/to/params.json` and apply the same values in the app. **Clear Cache** clears saved projections and scores along with the in-memory data cache. The next render fits again.
+The script uses the app's cache and resolves the two fits independently. Pass `--embeddings path/to/embeddings.npy` for a custom matrix. To apply one explicit override to both fits, pass `--params path/to/params.json` and apply the same values in the app. **Clear Cache** clears cached fits and scores along with the in-memory data cache. The next live projection fits again.
+
+### Save and reopen a projection
+
+1. Once the plots are ready, enter a **Projection name** below them. If prompted,
+   you can record where the embeddings were computed. Choose **Save on this device**.
+2. In the sidebar, pick a projection under **Saved projections on this device**
+   and choose **Open**. Use **Refresh** if the entry has yet to appear.
+3. In **Display settings**, use **Point layout** to switch between **Inside
+   globe** and **Sphere surface**. Choose **Return to workflow** to go back to
+   the live workspace.
+
+A saved projection restores the 2D, n-dimensional, and globe coordinates, source
+metadata, display settings, fit provenance, and the full selection, including
+rows hidden by filters. You can reopen it without uploading the original files or
+running a new fit. Browser storage is specific to the site and browser profile on
+that device. Clearing that site's browser data removes the saved projections.
 
 ### Projection quality
 
@@ -263,7 +279,7 @@ positions from the first model in a supplied PDB file, colored by chain. It does
 not predict structures or infer a link to an embedding point. Molecular positions
 are distinct from UMAP/globe coordinates.
 
-### Saved reference maps
+### Fitted reference maps
 
 Reference fitting and query transformations have separate persistent caches in
 `.cache/projections/`, keyed by inputs, parameters, and library versions. Changing
@@ -272,7 +288,7 @@ for the globe, PCA, centering, and scale are fitted on reference coordinates onl
 New points may lie outside the reference globe. Plot bounds include all loaded
 points so hiding a layer does not change the frame.
 
-**Prepare fitted map download** packages the 2D and selected n-dimensional UMAP
+**Prepare fitted reference map download** packages the 2D and selected n-dimensional UMAP
 reducers, reference coordinates, reference identities, display transformation,
 and provenance into a `.joblib` file. The app reuses its own local cached models
 automatically; it does not accept uploaded pickle/joblib files. A trusted exported
@@ -314,7 +330,9 @@ Pepspace-Visualization/
   utils/peptidebert.py           Shared checkpoint loading and sequence inference
   utils/workflow.py              Dataset identity, provenance, and holdout splits
   utils/workflow_ui.py           Uploads and workflow controls
-  utils/reference_projection.py  Saved UMAP reducers and reference display transforms
+  utils/reference_projection.py  Fitted UMAP reducers and reference display transforms
+  utils/local_projections.py     Browser projection snapshots and provenance
+  utils/local_projections_frontend/  Browser storage and reopen controls
   utils/structure_view.py        Optional PDB alpha-carbon viewer
   utils/dataset.py               Input validation, labels, and stable source row identities
   utils/projection_settings.py   Shared reproducible app and CLI settings

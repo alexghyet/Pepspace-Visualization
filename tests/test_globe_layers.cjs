@@ -5,10 +5,11 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const geometry = require("../utils/globe_frontend/globe_geometry.js");
 
-// Exercise the real pinned scale generator without creating a WebGL renderer.
-const vendor = vm.createContext({window: {THREE: require("../utils/globe_frontend/vendor/three.min.js")}});
+// Exercise the pinned scale generator and sprite visualizer without creating a WebGL renderer.
+const THREE = require("../utils/globe_frontend/vendor/three.min.js");
+const vendor = vm.createContext({window: {THREE}, document: {createElement: () => ({})}});
 vm.runInContext(fs.readFileSync(require.resolve("../utils/globe_frontend/vendor/scatter-gl.min.js"), "utf8"), vendor);
-const pinnedScaleGenerator = vendor.window.ScatterGL.prototype.generatePointScaleFactorArray;
+const pinnedScatterGL = vendor.window.ScatterGL.prototype;
 
 const elements = new Map();
 function element(id) {
@@ -24,15 +25,18 @@ class Scatter {
   constructor(node, options) {
     viewer = this;
     this.options = options;
-    this.styles = {point: {}, fog: {}};
+    this.styles = {point: {}, fog: {enabled: false}, sprites: {minPointSize: 2}};
     this.selectedPointIndices = new Set();
     this.hoverPointIndex = null;
-    this.generatePointScaleFactorArray = pinnedScaleGenerator;
-    this.scatterPlot = {scene: {getObjectByName: () => null}, renderer: {setClearColor() {}}};
-    this.pointVisualizer = {points: {geometry: {setDrawRange() {}}}};
+    this.generatePointScaleFactorArray = pinnedScatterGL.generatePointScaleFactorArray;
+    this.scatterPlot = {scene: new THREE.Scene(), renderer: {setClearColor() {}}};
+    pinnedScatterGL.initializePointVisualizer.call(this).setScene(this.scatterPlot.scene);
   }
-  render(dataset) { this.dataset = dataset; }
-  updateDataset(dataset) { this.dataset = dataset; }
+  render(dataset) { this.updateDataset(dataset); }
+  updateDataset(dataset) {
+    this.dataset = dataset;
+    this.pointVisualizer.onPointPositionsChanged(new Float32Array(dataset.points.flat()));
+  }
   select(indices) { this.selectedPointIndices = new Set(indices); }
   setPointColorer(fn) { this.colorer = fn; }
   setHoverPointIndex(index) { this.hoverPointIndex = index; }
@@ -47,7 +51,7 @@ Scatter.Dataset = class {
 const context = vm.createContext({
   document: {getElementById: element, documentElement: element("root")},
   window: {matchMedia: () => ({addEventListener() {}}), addEventListener() {}, parent: {postMessage: msg => sent.push(msg)}},
-  ScatterGL: Scatter, PeptideGlobeGeometry: geometry,
+  ScatterGL: Scatter, THREE, PeptideGlobeGeometry: geometry,
   requestAnimationFrame() {}, queueMicrotask: fn => fn(), console,
 });
 vm.runInContext(fs.readFileSync(require.resolve("../utils/globe_frontend/globe.js"), "utf8"), context);
@@ -57,8 +61,8 @@ const input = {
   points: [[.1, .2, .3], [.4, .5, .6], [.7, .8, .9]],
   metadata: [
     {row_index: 0, id: "duplicate", is_amp: true, role: "Reference", visible: true, opacity: .2, point_size: 2},
-    {row_index: 1, id: "duplicate", is_amp: false, role: "New", visible: true, opacity: 1, point_size: 6},
-    {row_index: 2, id: "other", is_amp: null, role: "New", visible: true, opacity: 1},
+    {row_index: 1, id: "duplicate", is_amp: false, role: "New", visible: true, opacity: 1, point_size: 6, point_symbol: "diamond"},
+    {row_index: 2, id: "other", is_amp: null, role: "New", visible: true, opacity: 1, point_symbol: "diamond"},
   ],
 };
 function render() { context.input = input; vm.runInContext("render(input, null)", context); }
@@ -69,6 +73,12 @@ render();
 const fullBounds = JSON.stringify(viewer.dataset.points.slice(3, 5));
 assert.equal(viewer.colorer(0, new Set(), null), "rgba(0,0,255,0.2)");
 assert.equal(viewer.colorer(1, new Set(), null), "rgba(255,0,0,1)");
+const symbols = () => Array.from(viewer.pointVisualizer.points.geometry.getAttribute("peptideDiamond").array.slice(0, 3));
+assert.deepEqual(symbols(), [0, 1, 1]);
+for (const material of [viewer.pointVisualizer.renderMaterial, viewer.pointVisualizer.pickingMaterial]) {
+  assert.match(material.vertexShader, /vPeptideDiamond = peptideDiamond/);
+  assert.match(material.fragmentShader, /center\.x \+ center\.y < 0\.5/);
+}
 assert.deepEqual(scales(), [.667, 2, 1]);
 viewer.select([1]);
 viewer.setHoverPointIndex(2);
@@ -81,8 +91,19 @@ assert.deepEqual(scales(), [.667, 3, 1.8]);
 input.metadata[0].visible = false;
 render();
 assert.equal(vm.runInContext("displayedMetadata.length", context), 2);
+assert.deepEqual(symbols(), [1, 1, 0]);
 assert.deepEqual(scales().slice(0, 2), [3, 1]);
 assert.equal(JSON.stringify(viewer.dataset.points.slice(2, 4)), fullBounds);
+const sameSizeGeometry = viewer.pointVisualizer.points.geometry;
+input.metadata[0].visible = true;
+input.metadata[2].visible = false;
+render();
+assert.equal(viewer.pointVisualizer.points.geometry, sameSizeGeometry);
+assert.deepEqual(symbols(), [0, 1, 0]);
+assert.match(viewer.pointVisualizer.pickingMaterial.fragmentShader, /vPeptideDiamond/);
+input.metadata[0].visible = false;
+input.metadata[2].visible = true;
+render();
 viewer.options.onSelect([0]);
 assert.equal(sent.at(-1).value.selected_indices[0], 1); // Global row, not local index 0.
 input.metadata.forEach(row => { row.visible = false; });

@@ -76,7 +76,8 @@ def fit_display(reference_coordinates):
 
 
 def apply_display(coordinates, transform, layout="Inside globe"):
-    centered = (np.asarray(coordinates) - transform["mean"]) @ transform["components"].T
+    components = np.asarray(transform["components"])
+    centered = (np.asarray(coordinates) - transform["mean"]) @ components.T
     if layout == "Inside globe":
         return centered * transform["scale"]
     norms = np.linalg.norm(centered, axis=1, keepdims=True)

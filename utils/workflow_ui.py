@@ -373,7 +373,8 @@ def uploaded_dataset(root, reference=None, *, min_rows=3):
     X = validate_embeddings(X, min_rows=min_rows)
     validate_row_alignment(X, meta)
     description = "PeptideBERT embeddings generated from " + uploaded_csv.name
-    manifest = {**manifest, "shape": list(X.shape), "dataset_sha256": file_hash}
+    manifest = {**manifest, "shape": list(X.shape), "dataset_sha256": file_hash,
+                "embedding_origin": "Generated in PepSpace from uploaded sequences"}
     manifest.pop("embeddings_sha256", None)
     st.sidebar.download_button("Download embeddings + metadata", embedding_archive(X, meta, manifest),
                                file_name="peptidebert_embeddings.zip", mime="application/zip", on_click="ignore")

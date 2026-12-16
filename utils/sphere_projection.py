@@ -3,6 +3,9 @@
 import numpy as np
 
 
+SPHERE_LAYOUTS = ("Inside globe", "Sphere surface")
+
+
 def centered_3d_coordinates(X):
     """Center 3D input, or use deterministic PCA to display higher dimensions.
 

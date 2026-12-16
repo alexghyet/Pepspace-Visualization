@@ -38,6 +38,7 @@ def create_globe_scatter(
             "structure_id": str(getattr(row, "structure_id", "")),
             "visible": bool(getattr(row, "visible", True)),
             "color": getattr(row, "color", None),
+            "point_symbol": getattr(row, "point_symbol", "circle"),
             "opacity": float(getattr(row, "point_opacity", opacity)),
             "point_size": int(getattr(row, "point_size", point_size)),
         })
