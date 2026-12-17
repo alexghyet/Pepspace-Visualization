@@ -130,6 +130,8 @@ The app fits 2D for selection and the chosen 3D–8D projection for the globe. I
 * Projection results are saved in `.cache/projections/` and reused for matching embedding contents, parameters, and scientific-library versions, including after restarting the app.
 * Display changes and selections reuse the cached fits. Fits use a fixed random seed and all fit rows. The first unseen configuration takes time for UMAP/Numba startup and fitting.
 
+The file restructure changed the paths Joblib uses to look up cached results. After upgrading, the app rebuilds each previously cached projection, quality score, or reference overlay the first time it is requested. Subsequent launches reuse the new entries. You can rerun precomputation for the projections you use and optionally remove `.cache/projections/utils/` to reclaim space from the old cache.
+
 Precompute the default projections before opening the app:
 
 ```bash
@@ -414,7 +416,7 @@ scripts/download_veltri.py          Download the source Veltri dataset
 Run the dataset, settings, quality, geometry, projection-cache, and linked-selection regression checks. Linked-view tests use small temporary datasets and stub projection fitting to exercise Streamlit reruns across 3D–8D.
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -t . -v
 ```
 
 An optional frontend geometry check uses Node's built-in assertion library:
